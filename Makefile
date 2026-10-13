@@ -8,7 +8,7 @@ TIERS := test/unit test/smoke
 
 .DEFAULT_GOAL := help
 
-.PHONY: help test test-unit test-smoke lint
+.PHONY: help test test-unit test-smoke test-logs test-logs-list test-logs-check lint
 
 help: ## List the available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -23,13 +23,23 @@ test-unit: ## Run the unit tier (pure functions, no I/O)
 test-smoke: ## Run the smoke tier (subprocess CLI-contract)
 	$(BATS) --recursive test/smoke
 
-SHELL_SOURCES := main.sh test/mocks/bin/* test/helpers/*.bash
+test-logs: ## Replay every logging scenario per render mode (MODE=tty|plain|debug SCENARIO=<name> QUIET=1 PAUSE=1 SHOW_LOG=1)
+	@bash test/demo/logs.sh
+
+test-logs-list: ## List the scenarios test-logs can replay
+	@bash test/demo/logs.sh --list
+
+test-logs-check: ## CI check: replay every scenario, assert exit codes and no leaked secrets
+	@bash test/demo/logs.sh --check
+
+SHELL_SOURCES := main.sh test/mocks/bin/* test/helpers/*.bash test/demo/*.sh
 
 lint: ## shellcheck correctness + modern-idiom gate (config in .shellcheckrc)
 	# General correctness (warnings and up); SC2034 is disabled in .shellcheckrc.
 	shellcheck --severity=warning main.sh
 	shellcheck test/mocks/bin/*
 	shellcheck test/helpers/*.bash
+	shellcheck test/demo/*.sh
 	# Idiom gate: enforce [[ ]] over [ ] (SC2292) and command substitution over
 	# backticks (SC2006) across every shell source, regardless of severity.
 	shellcheck --include=SC2292,SC2006 $(SHELL_SOURCES)

@@ -6,11 +6,6 @@
 
 setup() {
   load "${BATS_TEST_DIRNAME}/../helpers/load.bash"
-  # patch_json opens with a bare `debug` call. Under bats' `set -e`, a non-debug
-  # run makes that call return 1 and abort the function before the jq merge
-  # (main.sh itself runs without `set -e`, so this only bites under test).
-  # Enabling debug makes `debug` return 0, exercising the real merge path.
-  export LOG_DEBUG="true"
 }
 
 @test "patch_json on a non-existent file writes just the patch" {

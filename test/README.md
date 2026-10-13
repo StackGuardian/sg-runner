@@ -28,14 +28,18 @@ test/
 - **Path overrides via env.** Every path it writes to is overridable:
   `LOG_FILE`, `SG_DIAGNOSTIC_DIR` (`SG_DIAGNOSTIC_FILE` /
   `SG_DIAGNOSTIC_TMP_FILE` derive from it), `ECS_CONFIG_DIR`, `ECS_LOG_DIR`,
-  `ECS_DATA_DIR`, `ECS_EXEC_DEPS_DIR`, `REGISTRATION_DIR`. `load.bash` points
+  `ECS_DATA_DIR`, `ECS_EXEC_DEPS_DIR`, `ECS_INSTALL_SCRIPT`, `REGISTRATION_DIR`. `load.bash` points
   all of these at a per-test temp dir, so a test never touches real system
   paths. This matters most for `ECS_EXEC_DEPS_DIR`: `remove_ecs_exec_deps`
   runs `rm -rf` on it.
 - **Root bypass.** `SG_SKIP_ROOT_CHECK=true` makes `is_root()` succeed without
   root. `load.bash` sets it.
 - **API + debug.** `SG_BASE_API` overrides the API base; `LOG_DEBUG=true`
-  enables debug logging.
+  shows debug lines on the console. `LOG_FILE` always gets every level as
+  `<ISO timestamp> <LEVEL> <message>` (levels `DEBUG`, `INFO`, `WARN`,
+  `ERROR`, plus `STEP` for step start/result and `OUT` for captured command
+  output), with registered secrets masked. bats has no TTY, so tests see the
+  plain render mode: no spinner and no colors.
 - **External commands are stubbed.** `load.bash` prepends `test/mocks/bin` to
   `PATH`, so every `systemctl`, `docker`, `curl`, ... resolves to a stub that
   records its call instead of touching the host.
@@ -56,6 +60,26 @@ make test              # every tier (unit + smoke)
 make test-unit         # one tier
 make test-smoke
 make lint              # shellcheck: correctness + modern-idiom gate
+```
+
+### Eyeballing the console output
+
+`make test-logs` is not a test: it replays every logging scenario (register
+happy path and its failure modes, Ctrl-C, deregister with and without
+`--force`, clean, prune, status, usage errors) in each render mode, so you can
+see and feel the output. `test/demo/logs.sh` sources the real `main.sh` and
+calls the real `main`; only host-facing commands (curl, docker, systemctl,
+iptables, preflight, the ECS installer) are stubbed with realistic delays and
+output, all inside a throwaway temp dir.
+
+```sh
+make test-logs                                  # every scenario, tty + plain + debug
+make test-logs MODE=tty                         # spinner + colors in this terminal
+make test-logs MODE=plain                       # piped, as under cloud-init/cron/SSM
+make test-logs MODE=debug                       # --debug: live command output
+make test-logs SCENARIO=register-agent-error    # one scenario (all modes)
+make test-logs PAUSE=1 SHOW_LOG=1               # stop after each; print its log file
+make test-logs-list                             # scenario names
 ```
 
 Or invoke the vendored runner directly from the repo root:
@@ -136,7 +160,7 @@ Set the override env vars **before** calling the function under test. Use
 | Command     | stdout override (default)                                                              | exit override (default)     |
 | ----------- | -------------------------------------------------------------------------------------- | --------------------------- |
 | `systemctl` | `MOCK_SYSTEMCTL_IS_ACTIVE` (`active`), `MOCK_SYSTEMCTL_IS_ENABLED` (`enabled`)          | `MOCK_SYSTEMCTL_EXIT` (`0`) |
-| `docker`    | `MOCK_DOCKER_PS_OUTPUT` (empty), `MOCK_DOCKER_INSPECT_OUTPUT` (`healthy`), `MOCK_DOCKER_SYSTEM_OUTPUT` (`Total reclaimed space: 0B`) | `MOCK_DOCKER_EXIT` (`0`) |
+| `docker`    | `MOCK_DOCKER_PS_OUTPUT` (empty), `MOCK_DOCKER_INSPECT_OUTPUT` (`healthy`), `MOCK_DOCKER_SYSTEM_OUTPUT` / `MOCK_DOCKER_VOLUME_OUTPUT` (`Total reclaimed space: 0B`), `MOCK_DOCKER_LOGS_OUTPUT` (empty) | `MOCK_DOCKER_EXIT` (`0`) |
 | `curl`      | `MOCK_CURL_OUTPUT` (empty)                                                              | `MOCK_CURL_EXIT` (`0`)      |
 | `crontab`   | `MOCK_CRONTAB_LIST` (empty; used by `crontab -l`)                                       | `MOCK_CRONTAB_EXIT` (`0`)   |
 | `iptables`  | (no stdout); `MOCK_IPTABLES_CHECK_EXIT` (`1`) is the exit for `-C` rule checks          | `MOCK_IPTABLES_EXIT` (`0`)  |
@@ -149,6 +173,7 @@ Set the override env vars **before** calling the function under test. Use
 | `sysctl`    | (no stdout)                                                                            | `MOCK_SYSCTL_EXIT` (`0`)    |
 | `reboot`    | (no stdout; never reboots)                                                              | `MOCK_REBOOT_EXIT` (`0`)    |
 | `grubby`    | (no stdout)                                                                            | `MOCK_GRUBBY_EXIT` (`0`)    |
+| `logger`    | (no stdout; never writes to the journal)                                               | `MOCK_LOGGER_EXIT` (`0`)    |
 
 ### Assertion helpers (`mocks.bash`, loaded for you by `load.bash`)
 

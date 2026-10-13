@@ -3,7 +3,7 @@
 # Unit tests for api_call: status-code parsing, body extraction, and the
 # proxy double-status edge case. api_call sets globals (response/status_code/
 # message/data) so we call it DIRECTLY (not via `run`) to inspect them, and use
-# `run` only for the paths that exit (empty response / missing status line).
+# `run` only to assert its return code. It never exits: failures return 1.
 
 setup() {
   load "${BATS_TEST_DIRNAME}/../helpers/load.bash"
@@ -114,22 +114,32 @@ fixture() {
   assert_failure 1
 }
 
-@test "api_call empty response calls err and exits" {
+@test "api_call empty response returns 1 with message, without exiting" {
   export MOCK_CURL_OUTPUT=""
   load_main
 
   run api_call "POST" "https://api.example/x/"
-  assert_failure
-  assert_output --partial "Empty response"
+  assert_failure 1
+
+  # Called directly: the shell survives and the reason is left in $message.
+  local rc=0
+  api_call "POST" "https://api.example/x/" || rc=$?
+  assert_equal "$rc" "1"
+  assert_equal "$message" "Empty response received"
+  assert_equal "$status_code" ""
 }
 
-@test "api_call with no status line exits with Unknown status code" {
+@test "api_call with no status line returns 1 with Unknown status code" {
   export MOCK_CURL_OUTPUT="$(fixture 200_no_status.http)"
   load_main
 
   run api_call "POST" "https://api.example/x/"
-  assert_failure
-  assert_output --partial "Unknown status code"
+  assert_failure 1
+
+  local rc=0
+  api_call "POST" "https://api.example/x/" || rc=$?
+  assert_equal "$rc" "1"
+  assert_equal "$message" "Unknown status code"
 }
 
 @test "api_call without payload does NOT pass -d to curl" {

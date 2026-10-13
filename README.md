@@ -75,11 +75,15 @@ There are couple of environment variables that can be overridden for the purpose
 ```
 SG_BASE_API
 LOG_DEBUG
+LOG_LEVEL
+LOG_SYSLOG
 CGROUPSV2_PREVIEW
 ```
 
 - `SG_BASE_API`: Change base of API. Default: `https://api.app.stackguardian.io/api/v1`
-- `LOG_DEBUG`: If set to `true`, print additional `DEBUG` logs
+- `LOG_DEBUG`: If set to `true`, print additional `DEBUG` logs (same as `--debug`)
+- `LOG_LEVEL`: Console verbosity: `error`, `warn`, `info` (default) or `debug`. The log file always keeps every level.
+- `LOG_SYSLOG`: If set to `true`, also send log lines to syslog/journald (same as `--syslog`)
 - `CGROUPSV2_PREVIEW`: If set to `true`, enables management of `cgroupsv2`
 
 Environment variables can be exported using `export` or saved to `.env` which is loaded automatically.
@@ -136,8 +140,38 @@ These should help you keep your system clean and debug in case of errors.
 
 With any command you can provide `--debug` flag.
 With this, you will get more output while running commands.
+`--quiet` does the opposite: only warnings, errors and the final result are printed.
 
 > INFO: All logs are being kept at `/var/log/sg_runner.log`.
+
+### Logs
+
+Every line in `/var/log/sg_runner.log` (mode `600`, rotated at 5 MiB) looks like:
+
+```
+2026-10-12T21:20:06+0200 2d4a09cc STEP  Fetching registration data: ok (1s)
+```
+
+- The second column is the **run ID**. It is printed with any failure and appended to the
+  error reported to StackGuardian, so a platform-side error can be matched to its log lines:
+  `grep 2d4a09cc /var/log/sg_runner.log`.
+- Levels: `DEBUG`, `INFO`, `WARN`, `ERROR`, `STEP` (step start/result), `OUT` (command output)
+  and `DIAG` (agent logs and service status saved automatically when registration fails).
+- Tokens, SSM activation codes and signatures are masked before anything is written.
+- With `--syslog`, log lines also go to the journal: `journalctl -t sg-runner`.
+
+### Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| 0    | Success |
+| 1    | Other failure |
+| 2    | Invalid command, flag or argument |
+| 3    | StackGuardian API call failed |
+| 4    | ECS Anywhere install script download failed |
+| 5    | ECS agent installation/registration failed or timed out |
+| 6    | Host not suitable (root, systemd, required commands, container orchestrator) |
+| 130  | Interrupted |
 
 ### Health check
 
@@ -147,8 +181,35 @@ Besides `register` and `deregister`, script offers easy health checking:
 ./main.sh status
 ```
 
-This command will print status of `ecs` and `docker` services.
-Also, including the related Docker container (`ecs-agent`).
+This checks the `ecs`, `docker` and SSM agent services, the `ecs-agent` container,
+and memory and disk usage on `/var` (warning at 85%, problem at 95%):
+
+```
+SERVICES
+✓ ecs                active
+✓ docker             active
+✗ amazon-ssm-agent   inactive
+
+CONTAINERS
+✓ ecs-agent          healthy (Up 3 hours)
+
+RESOURCES
+✓ Memory             16% (1.2G / 7.7G)
+! Disk /var          90% (174G / 194G)
+
+✗ 1 problem, 1 warning
+```
+
+It exits `1` when any check fails (warnings alone exit `0`), so it can back a
+monitoring probe. `--quiet` prints only failing checks and the summary, and
+`--json` prints the same report as JSON:
+
+```
+./main.sh status --json | jq '.healthy, .problems'
+```
+
+`./main.sh info` prints the registration, host, system and resource details
+(read from `/etc/ecs/ecs.config`), and also accepts `--json`.
 
 ### System prune
 
@@ -158,7 +219,7 @@ Another useful command is `prune` which can be used like:
 ./main.sh prune
 ```
 
-This command will execute `docker system prune` for everything that is older than **10 days**.
+This command will execute `docker system prune` for containers and images older than **4 hours**, plus unused volumes.
 
 ## Managing `cgroupsv2`
 
@@ -207,6 +268,8 @@ as git submodules — nothing is downloaded at runtime.
 git submodule update --init --recursive   # once, after a fresh clone
 make test                                  # run the unit + smoke tiers
 make lint                                  # shellcheck: correctness + modern-idiom gate
+make test-logs                             # replay every logging scenario, to eyeball the output
+make test-logs-check                       # the same, asserting exit codes and no leaked secrets (CI)
 ```
 
 See [`test/README.md`](test/README.md) for the test harness contract, the mock

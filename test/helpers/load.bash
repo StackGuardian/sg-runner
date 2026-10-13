@@ -49,6 +49,7 @@ export ECS_LOG_DIR="${SG_TEST_TMPDIR}/var-log-ecs"
 export ECS_DATA_DIR="${SG_TEST_TMPDIR}/var-lib-ecs-data"
 export ECS_EXEC_DEPS_DIR="${SG_TEST_TMPDIR}/var-lib-ecs-deps/execute-command"
 export REGISTRATION_DIR="${SG_TEST_TMPDIR}/registration"
+export ECS_INSTALL_SCRIPT="${SG_TEST_TMPDIR}/ecs-anywhere-install.sh"
 
 # Bypass the root requirement.
 export SG_SKIP_ROOT_CHECK="true"
