@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -14,11 +15,12 @@ func (c *Config) selector() string {
 }
 
 // Sweep finishes terminal steps no GET saw end (outcome label, Secrets),
-// deletes finished step pods FINISHED_TTL after they ended, deletes the
-// Secrets of steps whose pod went without the broker, and forgets steps gone
-// for an hour. It never lists Secrets (a list returns their data, the node
-// token's too): step Secrets go by name with their step, or with the runner
-// pod that owns them.
+// deletes finished step pods FINISHED_TTL after they ended (a failed step
+// that never started, still Pending, right away: it has no logs and holds
+// its requests on a node for nothing), deletes the Secrets of steps whose
+// pod went without the broker, and forgets steps gone for an hour. It never
+// lists Secrets (a list returns their data, the node token's too): step
+// Secrets go by name with their step, or with the runner pod that owns them.
 func (s *Server) Sweep(ctx context.Context) error {
 	now := s.now()
 	pods, err := s.Client.CoreV1().Pods(s.Config.Namespace).List(ctx, metav1.ListOptions{LabelSelector: s.Config.selector()})
@@ -58,11 +60,16 @@ func (s *Server) Sweep(ctx context.Context) error {
 		if finish {
 			s.finish(ctx, p.Name, p)
 		}
+		s.mu.Lock()
+		finished := s.steps[p.Name].finished
+		s.mu.Unlock()
 
 		if st.FinishedAt != nil {
 			ended = *st.FinishedAt
 		}
-		if s.streaming(p.Name) || now.Sub(ended) <= s.Config.FinishedTTL {
+		// Only once finished: the record keeps the state for later GETs.
+		neverStarted := finished && st.State == StateFailed && st.StartedAt == nil && p.Status.Phase == corev1.PodPending
+		if s.streaming(p.Name) || (!neverStarted && now.Sub(ended) <= s.Config.FinishedTTL) {
 			continue
 		}
 		if err := s.deleteStep(ctx, p.Name); err != nil {

@@ -2,6 +2,7 @@ package steps
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"testing"
@@ -77,7 +78,15 @@ func TestSweep(t *testing.T) {
 	unscheduled(unsched)
 	unsched.CreationTimestamp = metav1.NewTime(ago(2 * time.Hour))
 	add(unsched, false)
-	add(stepPod(id("pullfail"), "sg-runner-0", ago(2*time.Hour), corev1.PodPending, waiting("ImagePullBackOff", "")), true)
+	// A step that failed before it started, still Pending, holds its requests
+	// for nothing: it goes once finished, unless a log stream reads it.
+	add(stepPod(id("pullfail"), "sg-runner-0", ago(2*time.Hour), corev1.PodPending, waiting("ImagePullBackOff", "Back-off pulling image")), true)
+	add(stepPod(id("pullstrm"), "sg-runner-0", ago(2*time.Hour), corev1.PodPending, waiting("ImagePullBackOff", "")), true)
+	add(stepPod(id("cfgerr00"), "sg-runner-0", ago(31*time.Minute), corev1.PodPending, waiting("CreateContainerConfigError", "secret not found")), true)
+	// Failed after it started: its logs stay for FINISHED_TTL.
+	evicted := stepPod(id("evicted0"), "sg-runner-0", ago(time.Hour), corev1.PodFailed, terminated(137, "Error", ago(time.Hour), ago(10*time.Minute)))
+	evicted.Status.Reason = FailedEvicted
+	add(evicted, true)
 	// Not ours to touch.
 	add(stepPod("sg-runner-1-s-other000", "sg-runner-1", ago(2*time.Hour), corev1.PodSucceeded, terminated(0, "Completed", ago(2*time.Hour), ago(2*time.Hour))), false)
 	add(stepPod("sg-runner-0-s-bad", "sg-runner-0", ago(2*time.Hour), corev1.PodSucceeded, terminated(0, "Completed", ago(2*time.Hour), ago(2*time.Hour))), false)
@@ -94,6 +103,7 @@ func TestSweep(t *testing.T) {
 	hs.s.steps[id("forgot00")] = &stepRecord{at: ago(3 * time.Hour), final: &exited, deleted: true,
 		deletedAt: ago(61 * time.Minute), secretsDeleted: true}
 	hs.s.openStream(id("streamed"))
+	hs.s.openStream(id("pullstrm"))
 
 	if err := hs.s.Sweep(context.Background()); err != nil {
 		t.Fatal(err)
@@ -104,22 +114,37 @@ func TestSweep(t *testing.T) {
 			t.Errorf("the GC did %s on secrets", a.GetVerb())
 		}
 	}
-	if got := short(hs.podNames()); got != "bad pullfail recent00 running0 sg-runner-1-s-other000 streamed" {
+	if got := short(hs.podNames()); got != "bad evicted0 pullstrm recent00 running0 sg-runner-1-s-other000 streamed" {
 		t.Errorf("pods left: %s", got)
 	}
 	if got := short(hs.secretNames()); got != "running0-env running0-pull vanished-env" {
 		t.Errorf("secrets left: %s", got)
 	}
-	want := map[string]string{"pullfail": OutcomeFailed, "recent00": OutcomeSucceeded, "streamed": OutcomeSucceeded}
-	if got := hs.outcomes(); len(got) != len(want) || got["pullfail"] != want["pullfail"] ||
+	want := map[string]string{"evicted0": OutcomeFailed, "pullstrm": OutcomeFailed, "recent00": OutcomeSucceeded, "streamed": OutcomeSucceeded}
+	if got := hs.outcomes(); len(got) != len(want) || got["evicted0"] != want["evicted0"] || got["pullstrm"] != want["pullstrm"] ||
 		got["recent00"] != want["recent00"] || got["streamed"] != want["streamed"] {
 		t.Errorf("outcomes %v", got)
+	}
+	// The steps that never started were finished (outcome label) before
+	// their pods went.
+	for _, name := range []string{"pullfail", "cfgerr00"} {
+		var verbs []string
+		for _, a := range hs.client.Actions() {
+			if a.GetResource().Resource == "pods" && (a.GetVerb() == "patch" || a.GetVerb() == "delete") {
+				if n, ok := a.(interface{ GetName() string }); ok && n.GetName() == id(name) {
+					verbs = append(verbs, a.GetVerb())
+				}
+			}
+		}
+		if strings.Join(verbs, " ") != "patch delete" {
+			t.Errorf("%s: pod actions %v", name, verbs)
+		}
 	}
 	var records []string
 	for k := range hs.s.steps {
 		records = append(records, k)
 	}
-	if got := short(records); got != "gone0001 old00000 pullfail recent00 streamed unsched0" {
+	if got := short(records); got != "cfgerr00 evicted0 gone0001 old00000 pullfail pullstrm recent00 streamed unsched0" {
 		t.Errorf("records left: %s", got)
 	}
 	// Deleted after FINISHED_TTL, the step still tells how it ended.
@@ -127,11 +152,24 @@ func TestSweep(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"state":"exited","exitCode":3`) {
 		t.Errorf("after the TTL: %d %s", rec.Code, rec.Body)
 	}
+	// So do the steps deleted before they started.
+	for name, w := range map[string]State{
+		"pullfail": {State: StateFailed, Reason: FailedImagePullBackOff, Message: "Back-off pulling image"},
+		"cfgerr00": {State: StateFailed, Reason: FailedStartTimeout, Message: "not started after 30m0s (CreateContainerConfigError: secret not found)"},
+	} {
+		rec := hs.do("GET", "/v1/steps/"+id(name), "")
+		var got State
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.State != w.State ||
+			got.Reason != w.Reason || got.Message != w.Message || got.StartedAt != nil {
+			t.Errorf("%s after its pod went: %d %s", name, rec.Code, rec.Body)
+		}
+	}
 
-	// An hour on, the stream closed: the pull failure first seen an hour ago
-	// and the streamed step go; nothing is finished twice.
+	// An hour on, the streams closed: the streamed steps and the eviction go;
+	// nothing is finished twice.
 	hs.client.ClearActions()
 	hs.s.closeStream(id("streamed"))
+	hs.s.closeStream(id("pullstrm"))
 	hs.now = now.Add(61 * time.Minute)
 	if err := hs.s.Sweep(context.Background()); err != nil {
 		t.Fatal(err)

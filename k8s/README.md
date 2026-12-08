@@ -80,7 +80,10 @@ use the advertised capacity, so each runner takes a node of its own.
 
 Step pods carry `app.kubernetes.io/component=step`, so `kubectl logs` shows
 their output; finished ones stay for `runner.steps.finishedTTL`, labeled with
-their outcome. More in the
+their outcome. A step that failed before its container started (an image that
+can't be pulled, the start timeout) has no logs, so its pod is deleted at the
+next cleanup, within a minute; the broker still reports its failure for an
+hour. More in the
 [chart README](chart/sg-runner/README.md#how-a-runner-runs-workflows).
 
 ## Parking: stopping and scaling down

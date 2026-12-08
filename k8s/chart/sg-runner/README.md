@@ -121,6 +121,10 @@ controllers, which call it over a unix socket.
   outcome; their Secrets (env, registry credentials) are deleted as soon as
   they finish:
   `kubectl get pods -l app.kubernetes.io/component=step -L sg-runner.stackguardian.io/outcome`.
+  A step that failed before its container started (an image that can't be
+  pulled, the start timeout) has no logs: its pod is deleted at the next
+  cleanup, within a minute, so it stops holding its requests on the node,
+  and the broker still reports its failure for an hour.
 - **Exit codes 11 and 12** (approval required, completed early) are outcomes,
   not failures: the broker runs each step through a small wrapper (an init
   container from the broker image copies it in) so those pods end
@@ -215,7 +219,7 @@ older than `SG_PRUNE_UNTIL`.
 | `runner.dockerd.extraEnv` | `[]` | Extra env vars for the `dockerd` container (advanced/testing, e.g. `SG_PRUNE_INTERVAL_SECONDS=0` turns off the nested Docker prune loop). |
 | `runner.ecsAgent.extraEnv` | `[]` | Extra env vars for the `ecs-agent` container (advanced/testing, e.g. `ECS_IMAGE_PULL_BEHAVIOR=prefer-cached`). |
 | `runner.steps.workspace.size` / `.storageClassName` / `.accessModes` | `20Gi` / `""` / `[ReadWriteOnce]` | Workspace PVC per pod (`<pod>-workspace`) at `/var/tmp/workspace` on dockerd (read-only on the steps broker), mounted by step pods. Empty class = cluster default. |
-| `runner.steps.schedulingTimeout` / `startTimeout` / `finishedTTL` | `5m` / `30m` / `1h` | Step pod fails if unschedulable / still pending this long. Finished step pods are kept for `finishedTTL`, then deleted; their Secrets go when they finish. |
+| `runner.steps.schedulingTimeout` / `startTimeout` / `finishedTTL` | `5m` / `30m` / `1h` | Step pod fails if unschedulable / still pending this long. Finished step pods are kept for `finishedTTL`, then deleted; their Secrets go when they finish. A step that failed before it started loses its pod within a minute. |
 | `runner.steps.step.nodeSelector` / `.tolerations` | empty | Step pod scheduling; empty = `runner.nodeSelector` / `runner.tolerations`. |
 | `runner.steps.step.imagePullPolicy` | `""` | `STEP_IMAGE_PULL_POLICY`. Empty = automatic (`Always` for `latest` or no tag, else `IfNotPresent`); `IfNotPresent` / `Never` for air-gapped clusters or preloaded images. |
 | `runner.steps.broker.image.repository` / `.tag` / `.pullPolicy` | `""` / `""` / `IfNotPresent` | `steps` sidecar image, also the step pods' wrapper init container (`BROKER_IMAGE`, `BROKER_IMAGE_PULL_POLICY`); empty repository = the scaler image. |

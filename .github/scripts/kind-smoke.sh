@@ -352,10 +352,25 @@ EOF
   expect_error InvalidEnv POST /v1/steps "$(step_json '["true"]' '"env":{"BAD KEY":"x"}')"
   expect_error NotFound GET "/v1/steps/kube-apiserver-$CLUSTER-control-plane"
 
-  id=$(STEP_IMAGE=nonexistent.invalid/nope:1 create_step '["true"]')
-  expect_state "$id" failed "" 'ErrImagePull|ImagePullBackOff'
+  # A step that failed before it started has no logs: its pod goes at the
+  # next GC sweep, not after FINISHED_TTL, and its state stays.
+  local pullfail pullfail_state pull_deadline
+  pullfail=$(STEP_IMAGE=nonexistent.invalid/nope:1 create_step '["true"]')
+  expect_state "$pullfail" failed "" 'ErrImagePull|ImagePullBackOff'
+  pullfail_state=$(jq -c '{state, reason, message}' <<<"$STEP_STATE")
+  # 75s: a sweep (every 60s) plus margin; the TTL path can't delete it before 90s after the broker saw it fail (<=5s before here).
+  pull_deadline=$((SECONDS + 75))
   id=$(create_step '["true"]' '"memoryMiB":9999999')
   expect_state "$id" failed "" Unschedulable
+  until pod_deleting "$pullfail" && ((SECONDS <= pull_deadline)); do
+    ((SECONDS < pull_deadline)) \
+      || fail "step pod $pullfail wasn't deleted within 75s of failing (FINISHED_TTL is $STEPS_FINISHED_TTL)"
+    sleep 2
+  done
+  until_ok "step pod $pullfail gone" step_gone "$pullfail"
+  out=$(api GET "/v1/steps/$pullfail" | jq -c '{state, reason, message}')
+  [[ $out == "$pullfail_state" ]] || fail "deleted step $pullfail: want $pullfail_state, got $out"
+  echo "step $pullfail deleted before FINISHED_TTL, state still served: $out"
 
   # Stopped while still pending (unschedulable, before SCHEDULING_TIMEOUT).
   id=$(create_step '["true"]' '"memoryMiB":9999999')
@@ -610,6 +625,13 @@ step_running() {
 
 step_gone() {
   [[ -z $(k get "pod/$1" "secret/$1-env" -o name --ignore-not-found 2>/dev/null) ]]
+}
+
+# The pod is gone or being deleted.
+pod_deleting() { # <id>
+  local out
+  out=$(k get "pod/$1" -o json --ignore-not-found 2>/dev/null) || return 1
+  [[ -z $out ]] || jq -e '.metadata.deletionTimestamp != null' <<<"$out" >/dev/null
 }
 
 secret_gone() {
