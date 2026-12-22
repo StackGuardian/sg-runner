@@ -446,16 +446,20 @@ func (c *Controller) reap(ctx context.Context, sts *appsv1.StatefulSet, actions 
 			c.Events.Eventf(sts, corev1.EventTypeNormal, "Reaping",
 				"runner %d parked for %s: deregistering it (job/%s)", a.Ordinal, a.ParkedFor.Round(time.Second), c.Kube.JobName(a.Ordinal))
 		case decide.ReapCleanup:
-			if err := c.Kube.DeleteClaim(ctx, a.Claim); err != nil {
-				kerr("delete state pvc", err)
-				continue
-			}
+			// The state PVC goes last: it's what brings an interrupted cleanup
+			// back here. Once the Job is gone that takes another reap, a no-op
+			// on the wiped PVC.
 			if err := c.Kube.DeleteClaim(ctx, c.Kube.DockerClaimName(a.Ordinal)); err != nil {
 				kerr("delete docker pvc", err)
 				continue
 			}
 			if err := c.Kube.DeleteReapJob(ctx, a.Ordinal); err != nil {
 				kerr("delete reap job", err)
+				continue
+			}
+			if err := c.Kube.DeleteClaim(ctx, a.Claim); err != nil {
+				kerr("delete state pvc", err)
+				continue
 			}
 			c.Metrics.Reaps.WithLabelValues("succeeded").Inc()
 			log.Info("runner deregistered, PVCs deleted")

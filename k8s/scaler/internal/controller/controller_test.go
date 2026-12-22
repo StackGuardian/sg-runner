@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 
@@ -335,6 +336,63 @@ func TestReap(t *testing.T) {
 	if testutil.ToFloat64(m.WithLabelValues("started")) != 2 || testutil.ToFloat64(m.WithLabelValues("failed")) != 1 ||
 		testutil.ToFloat64(m.WithLabelValues("succeeded")) != 1 {
 		t.Error("reap metrics")
+	}
+}
+
+// TestInterruptedReapCleanupResumes: whichever delete after a reap fails, the
+// next loops complete the cleanup and the runner can be woken again.
+func TestInterruptedReapCleanupResumes(t *testing.T) {
+	ctx := context.Background()
+	for _, failing := range []string{"docker-sg-runner-1", "sg-runner-reap-1", "state-sg-runner-1"} {
+		f := &fakeSG{group: &sg.RunnerGroup{ContainerInstances: []sg.Instance{inst(0, "ACTIVE", true, 1)}}}
+		e := newEnv(t, f, statefulSet(1), claim("state-sg-runner-0", nil),
+			claim("state-sg-runner-1", map[string]string{kube.AnnotationParkedAt: fmt.Sprint(t0.Unix())}),
+			claim("docker-sg-runner-1", nil))
+		e.now = t0.Add(12 * time.Hour)
+		jobs := e.client.BatchV1().Jobs(ns)
+		// The reap Job of runner 1 succeeds whenever there is one.
+		loop := func() {
+			t.Helper()
+			if err := e.once(); err != nil {
+				t.Fatal(err)
+			}
+			if j, err := jobs.Get(ctx, "sg-runner-reap-1", metav1.GetOptions{}); err == nil {
+				j.Status.Succeeded = 1
+				if _, err := jobs.UpdateStatus(ctx, j, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		failures := 0
+		e.client.PrependReactor("delete", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if a.(k8stesting.DeleteAction).GetName() == failing && failures == 0 {
+				failures++
+				return true, nil, errors.New("connection refused")
+			}
+			return false, nil, nil
+		})
+		for i := 0; i < 4; i++ { // reap, clean up (fails), at most both again
+			loop()
+		}
+		if failures != 1 {
+			t.Fatalf("%s: %d failed deletes, want 1", failing, failures)
+		}
+		for _, name := range []string{"state-sg-runner-1", "docker-sg-runner-1"} {
+			if _, err := e.claim(name); err == nil {
+				t.Errorf("deleting %s failed once: %s is left", failing, name)
+			}
+		}
+		if _, err := jobs.Get(ctx, "sg-runner-reap-1", metav1.GetOptions{}); err == nil {
+			t.Errorf("deleting %s failed once: the reap Job is left", failing)
+		}
+		f.group.QueuedWorkflowsCount = 1
+		loop()
+		if got := kube.Replicas(e.sts()); got != 2 {
+			t.Errorf("deleting %s failed once: %d replicas, want runner 1 awake", failing, got)
+		}
+		if v := testutil.ToFloat64(e.ctrl.Metrics.Reaps.WithLabelValues("succeeded")); v != 1 {
+			t.Errorf("deleting %s failed once: %v succeeded reaps", failing, v)
+		}
 	}
 }
 
