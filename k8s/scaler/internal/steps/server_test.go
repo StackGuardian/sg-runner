@@ -319,6 +319,41 @@ func TestCreateCleansUpWhenThePodFails(t *testing.T) {
 	}
 }
 
+// TestCreateCleansUpAPodCreatedDespiteTheError: the API server may accept the
+// pod though the create fails for the broker (a timeout). No client knows its
+// id: it must not stay.
+func TestCreateCleansUpAPodCreatedDespiteTheError(t *testing.T) {
+	hs := newHarness(t)
+	hs.client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if err := hs.client.Tracker().Add(a.(k8stesting.CreateAction).GetObject()); err != nil {
+			t.Error(err)
+		}
+		return true, nil, context.DeadlineExceeded
+	})
+	body := requestJSON(t, func(r *Request) { r.RegistryAuth = &RegistryAuth{Registry: "r", Username: "u", Password: "p"} })
+	wantError(t, hs.do("POST", "/v1/steps", body), 500, ReasonKubernetesError)
+	if len(hs.pods()) != 0 || len(hs.secretNames()) != 0 {
+		t.Errorf("left pods %v, secrets %v", hs.podNames(), hs.secretNames())
+	}
+}
+
+// TestCreateKeepsAnotherStepsPod: a pod that already has the id isn't this
+// request's to delete.
+func TestCreateKeepsAnotherStepsPod(t *testing.T) {
+	hs := newHarness(t)
+	id := hs.createStep(1, nil)
+	for _, name := range hs.secretNames() {
+		if err := hs.client.CoreV1().Secrets("sg").Delete(context.Background(), name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hs.s.Random = bytes.NewReader(bytes.Repeat([]byte{1}, 16))
+	wantError(t, hs.do("POST", "/v1/steps", requestJSON(t, nil)), 500, ReasonKubernetesError)
+	if got := hs.podNames(); !reflect.DeepEqual(got, []string{id}) || len(hs.secretNames()) != 0 {
+		t.Errorf("pods %v, secrets %v", got, hs.secretNames())
+	}
+}
+
 func TestGet(t *testing.T) {
 	started := t0.Add(10 * time.Second)
 	other := pod(corev1.PodRunning, running(started))

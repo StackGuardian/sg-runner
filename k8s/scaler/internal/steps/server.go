@@ -246,13 +246,19 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	wrap := s.wrap(ctx, &req)
 	secrets := s.Client.CoreV1().Secrets(s.Config.Namespace)
 	var created []string
-	// Secrets of a step that has no pod (else they go with the runner pod).
+	podMayExist := false
+	// What a failed create leaves (else it goes with the runner pod).
 	cleanup := func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
+		if podMayExist {
+			if err := s.deletePod(ctx, id); err != nil {
+				s.Log.Warn("deleting the pod of a failed create", "id", id, "err", err)
+			}
+		}
 		for _, name := range created {
 			if err := ignoreNotFound(secrets.Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
-				s.Log.Warn("deleting a Secret of a step without a pod", "secret", name, "err", err)
+				s.Log.Warn("deleting a Secret of a failed create", "secret", name, "err", err)
 			}
 		}
 	}
@@ -271,6 +277,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	pod := s.Config.Pod(id, &req, pull != nil, wrap)
 	if _, err := s.Client.CoreV1().Pods(s.Config.Namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		// The API server may have accepted the pod all the same (a timeout).
+		// One that already existed is another step's.
+		podMayExist = !apierrors.IsAlreadyExists(err)
 		cleanup()
 		writeError(w, kubeError("create Pod "+id, err))
 		return
