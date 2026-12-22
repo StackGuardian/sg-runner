@@ -164,6 +164,37 @@ func TestValidateMountLinks(t *testing.T) {
 	}
 }
 
+// TestValidateMountLinkedRun: a run directory that is, or is below, a link to
+// another run's isn't this run's workspace, though it lies in the root.
+func TestValidateMountLinkedRun(t *testing.T) {
+	const wfruns = "/orgs/example-org/wfgrps/x/wfs/y/wfruns"
+	for name, c := range map[string]struct{ dir, link, to string }{
+		"run":    {wfruns + "/other/shared", wfruns + "/z", "other"},
+		"parent": {"/orgs/example-org/wfgrps/x/wfs/other/wfruns/z/shared", "/orgs/example-org/wfgrps/x/wfs/y", "other"},
+		"org":    {"/orgs/other/wfgrps/x/wfs/y/wfruns/z/shared", "/orgs/example-org", "other"},
+	} {
+		cfg := testConfig()
+		cfg.WorkspacesDir = filepath.ToSlash(t.TempDir())
+		if err := os.MkdirAll(cfg.WorkspacesDir+c.dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(cfg.WorkspacesDir+c.link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(c.to, cfg.WorkspacesDir+c.link); err != nil {
+			t.Fatal(err)
+		}
+		for _, source := range []string{"/shared", "/missing"} {
+			r := testRequest()
+			r.Mounts = []Mount{{Source: cfg.WorkspacesDir + wfruns + "/z" + source, Target: "/mnt/a"}}
+			var e *Error
+			if err := cfg.Validate(&r); !errors.As(err, &e) || e.Reason != ReasonInvalidMount || e.Status != 400 {
+				t.Errorf("linked %s, %s: got %v, want %s", name, source, err, ReasonInvalidMount)
+			}
+		}
+	}
+}
+
 func TestValidateMountSubPath(t *testing.T) {
 	cfg := testConfig()
 	cfg.WorkspacesDir = filepath.ToSlash(t.TempDir())

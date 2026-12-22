@@ -216,11 +216,12 @@ func validateRun(org, run, claim string) error {
 
 // resolveMount resolves a mount source's symbolic links on the broker's view
 // of the workspace and refuses one that ends up outside the run's workspace
-// ws (resolved the same way); links that stay inside it are fine. Of a source
-// that doesn't exist yet, its longest existing parent is resolved and the
-// rest appended. It returns the resolved source below WorkspacesDir, for the
-// pod's subPath: the kubelet then gets a path without links. Nothing is
-// resolved ("") while ws doesn't exist.
+// ws; links that stay inside it are fine. ws itself must not be behind a link
+// below WorkspacesDir: that could be another run's. Of a source that doesn't
+// exist yet, its longest existing parent is resolved and the rest appended. It
+// returns the resolved source below WorkspacesDir, for the pod's subPath: the
+// kubelet then gets a path without links. Nothing is resolved ("") while ws
+// doesn't exist.
 func (c *Config) resolveMount(ws, source string) (string, error) {
 	outside := func() error {
 		return badRequest(ReasonInvalidMount, "mount source %s resolves outside the run's workspace %s", source, ws)
@@ -241,8 +242,10 @@ func (c *Config) resolveMount(ws, source string) (string, error) {
 		return "", cannot(ws, err)
 	}
 	within := func(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator)) }
-	if !within(run, root) {
-		return "", outside()
+	// Links above the root are fine, the run directory's own path has none:
+	// one could lead to another run's.
+	if want := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(ws, c.WorkspacesDir))); run != want {
+		return "", badRequest(ReasonInvalidMount, "mount source %s: the run's workspace %s resolves to another directory", source, ws)
 	}
 	p, rest := source, ""
 	for {
