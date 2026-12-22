@@ -86,10 +86,10 @@ type stepRecord struct {
 	final      *State
 	terminalAt time.Time
 	// finishing: one goroutine labels the pod with its outcome and deletes
-	// its Secrets; finished: done.
+	// its Secrets (and the pod of a step that never started); finished: done.
 	finishing bool
 	finished  bool
-	// deleted: the pod and Secrets are gone (FINISHED_TTL, DELETE).
+	// deleted: the pod is deleted (FINISHED_TTL, DELETE, never started).
 	deleted   bool
 	deletedAt time.Time
 	// secretsDeleted: the step's Secrets are gone.
@@ -532,13 +532,21 @@ func (s *Server) followStop(id string, limit time.Duration) {
 
 // deleteStep deletes a step's pod and Secrets; missing ones are fine.
 func (s *Server) deleteStep(ctx context.Context, id string) error {
+	if err := s.deletePod(ctx, id); err != nil {
+		return err
+	}
+	return s.deleteSecrets(ctx, id)
+}
+
+// deletePod deletes a step's pod; a missing one is fine.
+func (s *Server) deletePod(ctx context.Context, id string) error {
 	err := s.Client.CoreV1().Pods(s.Config.Namespace).Delete(ctx, id, metav1.DeleteOptions{
 		PropagationPolicy: ptr.To(metav1.DeletePropagationBackground),
 	})
 	if err := ignoreNotFound(err); err != nil {
 		return kubeError("delete Pod "+id, err)
 	}
-	return s.deleteSecrets(ctx, id)
+	return nil
 }
 
 // deleteSecrets deletes a step's Secrets by name; missing ones are fine.

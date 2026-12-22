@@ -3,6 +3,7 @@ package steps
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -72,15 +73,19 @@ func (s *Server) finishAsync(id string, p *corev1.Pod) {
 
 // finish labels a claimed terminal step's pod with its outcome (once: a
 // labeled pod keeps its label) and deletes its Secrets, which hold
-// credentials a finished pod doesn't need. p is nil when the pod is gone. A
-// failure leaves it to the next GET or sweep.
+// credentials a finished pod doesn't need. The pod of a step that failed
+// before it started goes too, whatever its phase by now: its container must
+// not run after all. An open log stream doesn't matter there: it has nothing
+// to read. p is nil when the pod is gone. A failure leaves it to the next
+// sweep: GETs answer from the recorded state.
 func (s *Server) finish(ctx context.Context, id string, p *corev1.Pod) {
 	s.mu.Lock()
 	rec := s.steps[id]
 	outcome := Outcome(*rec.final, rec.stopped)
+	neverStarted := p != nil && rec.final.NeverStarted()
 	s.mu.Unlock()
 
-	err := func() error {
+	label := func() error {
 		// A pod being deleted takes metadata changes too (a stopped one).
 		if p != nil && p.Labels[LabelOutcome] == "" {
 			patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{"labels": map[string]string{LabelOutcome: outcome}}})
@@ -89,11 +94,24 @@ func (s *Server) finish(ctx context.Context, id string, p *corev1.Pod) {
 				return kubeError("label Pod "+id, err)
 			}
 		}
-		return s.deleteSecrets(ctx, id)
-	}()
+		return nil
+	}
+	err := label()
+	podDeleted := false
+	if neverStarted {
+		// A failed label doesn't keep the pod.
+		deleteErr := s.deletePod(ctx, id)
+		podDeleted = deleteErr == nil
+		err = errors.Join(err, deleteErr, s.deleteSecrets(ctx, id))
+	} else if err == nil {
+		err = s.deleteSecrets(ctx, id)
+	}
 
 	s.mu.Lock()
 	rec.finishing = false
+	if podDeleted {
+		rec.deleted, rec.deletedAt = true, s.now()
+	}
 	if err == nil {
 		rec.finished, rec.secretsDeleted = true, true
 	}
@@ -102,5 +120,5 @@ func (s *Server) finish(ctx context.Context, id string, p *corev1.Pod) {
 		s.Log.Warn("finishing a step", "id", id, "err", err)
 		return
 	}
-	s.Log.Info("step finished", "id", id, "outcome", outcome)
+	s.Log.Info("step finished", "id", id, "outcome", outcome, "podDeleted", podDeleted)
 }

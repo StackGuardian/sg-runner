@@ -86,7 +86,9 @@ func TestTerminalGetFinishesTheStep(t *testing.T) {
 		// The outcome follows the exit code, wrapped or not.
 		"unwrapped 11": {pod(corev1.PodFailed, terminated(11, "Error", t0, t0)), `"exitCode":11`, OutcomeApprovalRequired},
 		"unwrapped 12": {pod(corev1.PodFailed, terminated(12, "Error", t0, t0)), `"exitCode":12`, OutcomeCompletedEarly},
-		"pull failed":  {pod(corev1.PodPending, waiting("ImagePullBackOff", "")), `"state":"failed"`, OutcomeFailed},
+		// Evicted while running: failed without a start time, but it has logs.
+		"evicted": {pod(corev1.PodFailed, terminated(137, "Error", t0, t0), func(p *corev1.Pod) { p.Status.Reason = FailedEvicted }),
+			`"state":"failed"`, OutcomeFailed},
 	} {
 		hs := newHarness(t, append(stepSecrets(testID), c.pod)...)
 		first := hs.do("GET", "/v1/steps/"+testID, "")
@@ -112,6 +114,128 @@ func TestTerminalGetFinishesTheStep(t *testing.T) {
 		if count(hs, "patch", "pods") != 1 || count(hs, "delete", "pods") != 0 || count(hs, "get", "pods") != 1 {
 			t.Errorf("%s: %d patches, %d pod deletes, %d gets", name, count(hs, "patch", "pods"),
 				count(hs, "delete", "pods"), count(hs, "get", "pods"))
+		}
+	}
+}
+
+// podActions are the verbs of the client's changes to a pod, in order.
+func (hs *harness) podActions(name string) string {
+	var verbs []string
+	for _, a := range hs.client.Actions() {
+		if a.GetResource().Resource == "pods" && (a.GetVerb() == "patch" || a.GetVerb() == "delete") {
+			if n, ok := a.(interface{ GetName() string }); ok && n.GetName() == name {
+				verbs = append(verbs, a.GetVerb())
+			}
+		}
+	}
+	return strings.Join(verbs, " ")
+}
+
+// startLate makes a step pod's container run, whatever was reported before.
+func (hs *harness) startLate() {
+	hs.t.Helper()
+	p := stepPod(testID, "sg-runner-0", t0, corev1.PodRunning, running(t0.Add(time.Hour)))
+	if err := hs.client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), p, "sg"); err != nil {
+		hs.t.Error(err)
+	}
+}
+
+// TestFailedBeforeStartDeletesThePod: the first GET that sees a step failed
+// before it started deletes its pod, also when a log stream is open or the
+// container starts meanwhile; the state stays.
+func TestFailedBeforeStartDeletesThePod(t *testing.T) {
+	unsched := stepPod(testID, "sg-runner-0", t0, corev1.PodPending, nil)
+	unscheduled(unsched)
+	unsched.CreationTimestamp = metav1.NewTime(t0)
+	pullFailed := stepPod(testID, "sg-runner-0", t0, corev1.PodPending, waiting("ImagePullBackOff", "Back-off"))
+	for name, c := range map[string]struct {
+		pod       *corev1.Pod
+		reason    string
+		late      bool
+		streaming bool
+	}{
+		"pull failed":   {pod: pullFailed, reason: FailedImagePullBackOff},
+		"unschedulable": {pod: unsched, reason: FailedUnschedulable},
+		"start timeout": {pod: stepPod(testID, "sg-runner-0", t0, corev1.PodPending, waiting("ContainerCreating", "")), reason: FailedStartTimeout},
+		"started late":  {pod: pullFailed, reason: FailedImagePullBackOff, late: true},
+		"streamed":      {pod: pullFailed, reason: FailedImagePullBackOff, streaming: true},
+	} {
+		hs := newHarness(t, append(stepSecrets(testID), c.pod.DeepCopy())...)
+		hs.now = t0.Add(time.Hour)
+		if c.late {
+			hs.client.PrependReactor("patch", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				hs.startLate()
+				return false, nil, nil
+			})
+		}
+		if c.streaming {
+			hs.s.openStream(testID)
+		}
+		first := hs.do("GET", "/v1/steps/"+testID, "")
+		if body := first.Body.String(); first.Code != 200 || !strings.Contains(body, `"state":"failed"`) ||
+			!strings.Contains(body, `"reason":"`+c.reason+`"`) || !strings.Contains(body, `"startedAt":null`) {
+			t.Fatalf("%s: get %d %s", name, first.Code, first.Body)
+		}
+		waitFor(t, name+": finished", func() bool { return hs.finished(testID) })
+		if len(hs.pods()) != 0 || len(hs.secretNames()) != 0 {
+			t.Errorf("%s: pods %v, secrets %v", name, hs.podNames(), hs.secretNames())
+		}
+		// Labeled first, deleted once, also with a sweep after.
+		if err := hs.s.Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := hs.podActions(testID); got != "patch delete" {
+			t.Errorf("%s: pod actions %q", name, got)
+		}
+		if rec := hs.do("GET", "/v1/steps/"+testID, ""); rec.Code != 200 || rec.Body.String() != first.Body.String() {
+			t.Errorf("%s: after the delete %d %s, want %s", name, rec.Code, rec.Body, first.Body)
+		}
+	}
+}
+
+// TestFailedBeforeStartIsRetried: when finishing such a step fails, the next
+// sweep deletes its pod, though the container runs by then.
+func TestFailedBeforeStartIsRetried(t *testing.T) {
+	for _, call := range [][2]string{{"patch", "pods"}, {"delete", "secrets"}, {"delete", "pods"}} {
+		name := call[0] + " " + call[1]
+		hs := newHarness(t, append(stepSecrets(testID),
+			stepPod(testID, "sg-runner-0", t0, corev1.PodPending, waiting("ImagePullBackOff", "Back-off")))...)
+		var mu sync.Mutex
+		failing := true
+		hs.client.PrependReactor(call[0], call[1], func(k8stesting.Action) (bool, runtime.Object, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if failing {
+				return true, nil, errors.New("connection refused")
+			}
+			return false, nil, nil
+		})
+		first := hs.do("GET", "/v1/steps/"+testID, "")
+		waitFor(t, name+": the first attempt", func() bool {
+			hs.s.mu.Lock()
+			defer hs.s.mu.Unlock()
+			return !hs.s.steps[testID].finishing
+		})
+		if hs.finished(testID) {
+			t.Fatalf("%s: finished despite the failure", name)
+		}
+		// Only a failed delete leaves the pod.
+		if left := len(hs.pods()) == 1; left != (name == "delete pods") {
+			t.Errorf("%s: pods after the first attempt %v", name, hs.podNames())
+		} else if left {
+			hs.startLate()
+		}
+		mu.Lock()
+		failing = false
+		mu.Unlock()
+		if err := hs.s.Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(hs.pods()) != 0 || len(hs.secretNames()) != 0 {
+			t.Errorf("%s: the sweep left pods %v, secrets %v", name, hs.podNames(), hs.secretNames())
+		}
+		if rec := hs.do("GET", "/v1/steps/"+testID, ""); rec.Code != 200 || rec.Body.String() != first.Body.String() {
+			t.Errorf("%s: after the sweep %d %s, want %s", name, rec.Code, rec.Body, first.Body)
 		}
 	}
 }

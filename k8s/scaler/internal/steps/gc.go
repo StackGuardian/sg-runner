@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -14,13 +13,14 @@ func (c *Config) selector() string {
 	return labels.Set{LabelComponent: ComponentStep, LabelRunner: c.RunnerPodName}.String()
 }
 
-// Sweep finishes terminal steps no GET saw end (outcome label, Secrets),
-// deletes finished step pods FINISHED_TTL after they ended (a failed step
-// that never started, still Pending, right away: it has no logs and holds
-// its requests on a node for nothing), deletes the Secrets of steps whose
-// pod went without the broker, and forgets steps gone for an hour. It never
-// lists Secrets (a list returns their data, the node token's too): step
-// Secrets go by name with their step, or with the runner pod that owns them.
+// Sweep finishes terminal steps no GET saw end, or whose finishing failed
+// (outcome label, Secrets, and right away the pod of a step that failed
+// before it started, whatever its phase: it has no logs, holds its requests
+// on a node for nothing and must not run after all), deletes finished step
+// pods FINISHED_TTL after they ended, deletes the Secrets of steps whose pod
+// went without the broker, and forgets steps gone for an hour. It never lists
+// Secrets (a list returns their data, the node token's too): step Secrets go
+// by name with their step, or with the runner pod that owns them.
 func (s *Server) Sweep(ctx context.Context) error {
 	now := s.now()
 	pods, err := s.Client.CoreV1().Pods(s.Config.Namespace).List(ctx, metav1.ListOptions{LabelSelector: s.Config.selector()})
@@ -61,15 +61,16 @@ func (s *Server) Sweep(ctx context.Context) error {
 			s.finish(ctx, p.Name, p)
 		}
 		s.mu.Lock()
-		finished := s.steps[p.Name].finished
+		deleted := s.steps[p.Name].deleted
 		s.mu.Unlock()
+		if deleted {
+			continue
+		}
 
 		if st.FinishedAt != nil {
 			ended = *st.FinishedAt
 		}
-		// Only once finished: the record keeps the state for later GETs.
-		neverStarted := finished && st.State == StateFailed && st.StartedAt == nil && p.Status.Phase == corev1.PodPending
-		if s.streaming(p.Name) || (!neverStarted && now.Sub(ended) <= s.Config.FinishedTTL) {
+		if s.streaming(p.Name) || now.Sub(ended) <= s.Config.FinishedTTL {
 			continue
 		}
 		if err := s.deleteStep(ctx, p.Name); err != nil {

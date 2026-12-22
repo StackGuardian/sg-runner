@@ -102,8 +102,8 @@ runner:
     # A step pod still pending (pulling, creating) after this long fails.
     startTimeout: 30m
     # Finished step pods are kept for this long, then deleted; their Secrets
-    # are deleted when they finish. A step that failed before it started
-    # (no logs) loses its pod within a minute.
+    # are deleted when they finish. The pod of a step that failed before it
+    # started (no logs) is deleted right away.
     finishedTTL: 1h
     # Scheduling of step pods (pinned to the runner's node anyway). Empty =
     # runner.nodeSelector / runner.tolerations, so steps tolerate the runner

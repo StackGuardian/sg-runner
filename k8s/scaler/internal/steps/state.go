@@ -49,6 +49,21 @@ type State struct {
 // Terminal reports a state that won't change.
 func (s State) Terminal() bool { return s.State == StateExited || s.State == StateFailed }
 
+// NeverStarted reports a step that failed before its container started: it has
+// no logs. Going by the reason, not the missing start time: a step evicted or
+// deleted while running has none either.
+func (s State) NeverStarted() bool {
+	if s.State != StateFailed {
+		return false
+	}
+	switch s.Reason {
+	case FailedUnschedulable, FailedImagePullBackOff, FailedErrImagePull, FailedInvalidImageName,
+		FailedErrImageNeverPull, FailedStartTimeout:
+		return true
+	}
+	return false
+}
+
 // stoppedState is a stopped step's state after its pod is gone.
 func stoppedState(id string, last *State) State {
 	if last != nil && last.State == StateExited {

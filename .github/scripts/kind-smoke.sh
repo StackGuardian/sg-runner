@@ -352,13 +352,14 @@ EOF
   expect_error InvalidEnv POST /v1/steps "$(step_json '["true"]' '"env":{"BAD KEY":"x"}')"
   expect_error NotFound GET "/v1/steps/kube-apiserver-$CLUSTER-control-plane"
 
-  # A step that failed before it started has no logs: its pod goes at the
-  # next GC sweep, not after FINISHED_TTL, and its state stays.
+  # A step that failed before it started has no logs: its pod goes as
+  # soon as the broker sees it fail (or at the next GC sweep, if that fails),
+  # not after FINISHED_TTL, and its state stays.
   local pullfail pullfail_state pull_deadline
   pullfail=$(STEP_IMAGE=nonexistent.invalid/nope:1 create_step '["true"]')
   expect_state "$pullfail" failed "" 'ErrImagePull|ImagePullBackOff'
   pullfail_state=$(jq -c '{state, reason, message}' <<<"$STEP_STATE")
-  # 75s: a sweep (every 60s) plus margin; the TTL path can't delete it before 90s after the broker saw it fail (<=5s before here).
+  # 75s: the retrying sweep (every 60s) plus margin; the TTL path can't delete it before 90s after the broker saw it fail (<=5s before here).
   pull_deadline=$((SECONDS + 75))
   id=$(create_step '["true"]' '"memoryMiB":9999999')
   expect_state "$id" failed "" Unschedulable

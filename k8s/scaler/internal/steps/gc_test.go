@@ -78,11 +78,13 @@ func TestSweep(t *testing.T) {
 	unscheduled(unsched)
 	unsched.CreationTimestamp = metav1.NewTime(ago(2 * time.Hour))
 	add(unsched, false)
-	// A step that failed before it started, still Pending, holds its requests
-	// for nothing: it goes once finished, unless a log stream reads it.
+	// A step that failed before it started holds its requests for nothing: it
+	// goes as it's finished, also while a log stream waits for it.
 	add(stepPod(id("pullfail"), "sg-runner-0", ago(2*time.Hour), corev1.PodPending, waiting("ImagePullBackOff", "Back-off pulling image")), true)
 	add(stepPod(id("pullstrm"), "sg-runner-0", ago(2*time.Hour), corev1.PodPending, waiting("ImagePullBackOff", "")), true)
 	add(stepPod(id("cfgerr00"), "sg-runner-0", ago(31*time.Minute), corev1.PodPending, waiting("CreateContainerConfigError", "secret not found")), true)
+	// Failed the same way and recorded so, but its container started since.
+	add(stepPod(id("latestrt"), "sg-runner-0", ago(2*time.Hour), corev1.PodRunning, running(ago(time.Minute))), true)
 	// Failed after it started: its logs stay for FINISHED_TTL.
 	evicted := stepPod(id("evicted0"), "sg-runner-0", ago(time.Hour), corev1.PodFailed, terminated(137, "Error", ago(time.Hour), ago(10*time.Minute)))
 	evicted.Status.Reason = FailedEvicted
@@ -102,6 +104,8 @@ func TestSweep(t *testing.T) {
 	exited := State{ID: id("forgot00"), State: StateExited}
 	hs.s.steps[id("forgot00")] = &stepRecord{at: ago(3 * time.Hour), final: &exited, deleted: true,
 		deletedAt: ago(61 * time.Minute), secretsDeleted: true}
+	late := State{ID: id("latestrt"), State: StateFailed, Reason: FailedImagePullBackOff, Message: "Back-off"}
+	hs.s.steps[id("latestrt")] = &stepRecord{at: ago(time.Minute), final: &late, terminalAt: ago(time.Minute)}
 	hs.s.openStream(id("streamed"))
 	hs.s.openStream(id("pullstrm"))
 
@@ -114,37 +118,29 @@ func TestSweep(t *testing.T) {
 			t.Errorf("the GC did %s on secrets", a.GetVerb())
 		}
 	}
-	if got := short(hs.podNames()); got != "bad evicted0 pullstrm recent00 running0 sg-runner-1-s-other000 streamed" {
+	if got := short(hs.podNames()); got != "bad evicted0 recent00 running0 sg-runner-1-s-other000 streamed" {
 		t.Errorf("pods left: %s", got)
 	}
 	if got := short(hs.secretNames()); got != "running0-env running0-pull vanished-env" {
 		t.Errorf("secrets left: %s", got)
 	}
-	want := map[string]string{"evicted0": OutcomeFailed, "pullstrm": OutcomeFailed, "recent00": OutcomeSucceeded, "streamed": OutcomeSucceeded}
-	if got := hs.outcomes(); len(got) != len(want) || got["evicted0"] != want["evicted0"] || got["pullstrm"] != want["pullstrm"] ||
+	want := map[string]string{"evicted0": OutcomeFailed, "recent00": OutcomeSucceeded, "streamed": OutcomeSucceeded}
+	if got := hs.outcomes(); len(got) != len(want) || got["evicted0"] != want["evicted0"] ||
 		got["recent00"] != want["recent00"] || got["streamed"] != want["streamed"] {
 		t.Errorf("outcomes %v", got)
 	}
 	// The steps that never started were finished (outcome label) before
 	// their pods went.
-	for _, name := range []string{"pullfail", "cfgerr00"} {
-		var verbs []string
-		for _, a := range hs.client.Actions() {
-			if a.GetResource().Resource == "pods" && (a.GetVerb() == "patch" || a.GetVerb() == "delete") {
-				if n, ok := a.(interface{ GetName() string }); ok && n.GetName() == id(name) {
-					verbs = append(verbs, a.GetVerb())
-				}
-			}
-		}
-		if strings.Join(verbs, " ") != "patch delete" {
-			t.Errorf("%s: pod actions %v", name, verbs)
+	for _, name := range []string{"pullfail", "pullstrm", "cfgerr00", "unsched0", "latestrt"} {
+		if got := hs.podActions(id(name)); got != "patch delete" {
+			t.Errorf("%s: pod actions %q", name, got)
 		}
 	}
 	var records []string
 	for k := range hs.s.steps {
 		records = append(records, k)
 	}
-	if got := short(records); got != "cfgerr00 evicted0 gone0001 old00000 pullfail pullstrm recent00 streamed unsched0" {
+	if got := short(records); got != "cfgerr00 evicted0 gone0001 latestrt old00000 pullfail pullstrm recent00 streamed unsched0" {
 		t.Errorf("records left: %s", got)
 	}
 	// Deleted after FINISHED_TTL, the step still tells how it ended.
@@ -155,6 +151,7 @@ func TestSweep(t *testing.T) {
 	// So do the steps deleted before they started.
 	for name, w := range map[string]State{
 		"pullfail": {State: StateFailed, Reason: FailedImagePullBackOff, Message: "Back-off pulling image"},
+		"latestrt": late,
 		"cfgerr00": {State: StateFailed, Reason: FailedStartTimeout, Message: "not started after 30m0s (CreateContainerConfigError: secret not found)"},
 	} {
 		rec := hs.do("GET", "/v1/steps/"+id(name), "")
@@ -165,7 +162,7 @@ func TestSweep(t *testing.T) {
 		}
 	}
 
-	// An hour on, the streams closed: the streamed steps and the eviction go;
+	// An hour on, the streams closed: the streamed step and the eviction go;
 	// nothing is finished twice.
 	hs.client.ClearActions()
 	hs.s.closeStream(id("streamed"))
