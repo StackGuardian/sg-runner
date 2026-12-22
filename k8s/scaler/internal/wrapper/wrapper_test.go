@@ -51,10 +51,14 @@ func TestExitCodes(t *testing.T) {
 	}
 }
 
-func TestUnwritableTerminationLogStillExitsZero(t *testing.T) {
-	code := Run([]string{"sh", "-c", "exit 11"}, Options{TerminationLog: "/nonexistent/dir/termination-log"})
-	if code != 0 {
-		t.Errorf("exit %d", code)
+// TestUnwritableTerminationLogKeepsTheCode: without its message, exit 0 would
+// read as success.
+func TestUnwritableTerminationLogKeepsTheCode(t *testing.T) {
+	for script, want := range map[string]int{"exit 11": 11, "exit 12": 12, "exit 0": 0} {
+		code := Run([]string{"sh", "-c", script}, Options{TerminationLog: "/nonexistent/dir/termination-log"})
+		if code != want {
+			t.Errorf("%q: exit %d, want %d", script, code, want)
+		}
 	}
 }
 

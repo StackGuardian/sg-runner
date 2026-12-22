@@ -157,16 +157,17 @@ func reap(child int) (syscall.WaitStatus, bool) {
 }
 
 // exitCode is the code to exit with for the child's status; a mapped code
-// goes to the termination log and becomes 0.
+// goes to the termination log and becomes 0. If it can't be written there, the
+// code stays: exit 0 without the message would read as success.
 func exitCode(ws syscall.WaitStatus, terminationLog string) int {
 	if ws.Signaled() {
 		return 128 + int(ws.Signal())
 	}
 	code := ws.ExitStatus()
 	if Mapped[code] {
-		// Best effort: without the message the step still ends; only its code
-		// is lost.
-		_ = os.WriteFile(terminationLog, []byte(ExitCodePrefix+strconv.Itoa(code)), 0o644)
+		if err := os.WriteFile(terminationLog, []byte(ExitCodePrefix+strconv.Itoa(code)), 0o644); err != nil {
+			return code
+		}
 		return 0
 	}
 	return code
