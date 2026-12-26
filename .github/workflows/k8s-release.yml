@@ -9,7 +9,10 @@ name: k8s-release
 #
 # The version (tag minus `k8s/v`) is the image tag, the chart version and the
 # chart's appVersion. Nothing published is ever overwritten: an existing image
-# tag or chart version fails the run.
+# tag or chart version fails the run, and so does a lookup that can't confirm the
+# version is absent. GHCR denies access to a package that doesn't exist yet, so
+# the first release needs the repository variable K8S_FIRST_PUBLISH_VERSION set to
+# its version (see .github/scripts/require-absent.sh).
 on:
   push:
     tags: ["k8s/v*"]
@@ -104,11 +107,11 @@ jobs:
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Refuse to overwrite ${{ env.IMAGE }}:${{ env.VERSION }}
         if: env.PUSH == 'true'
-        run: |
-          if docker manifest inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
-            echo "::error title=image exists::$IMAGE:$VERSION is already published"
-            exit 1
-          fi
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FIRST_PUBLISH_VERSION: ${{ vars.K8S_FIRST_PUBLISH_VERSION }}
+        run: .github/scripts/require-absent.sh "${IMAGE#ghcr.io/}" "$VERSION"
       - name: Build (and push on a tag)
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -172,11 +175,11 @@ jobs:
         run: echo "$TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Refuse to overwrite sg-runner ${{ env.VERSION }}
         if: env.PUSH == 'true'
-        run: |
-          if helm show chart "$CHARTS/sg-runner" --version "$VERSION" >/dev/null 2>&1; then
-            echo "::error title=chart exists::$CHARTS/sg-runner $VERSION is already published"
-            exit 1
-          fi
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FIRST_PUBLISH_VERSION: ${{ vars.K8S_FIRST_PUBLISH_VERSION }}
+        run: .github/scripts/require-absent.sh "${CHARTS#oci://ghcr.io/}/sg-runner" "$VERSION"
       - name: Push
         if: env.PUSH == 'true'
         run: helm push "$RUNNER_TEMP/sg-runner-$VERSION.tgz" "$CHARTS"
