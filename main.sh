@@ -1178,7 +1178,7 @@ check_systemctl_ecs_status() { #{{{
 
 check_container_orchestrator() { #{{{
   if type "$1" >&/dev/null; then
-    # A warning, so a restart is never silent (status runs this check too).
+    # A warning, so a restart is never silent.
     check_systemctl_status "$1" WARN
     return $?
   else
@@ -2160,12 +2160,24 @@ parse_arguments() { #{{{
 #{{{ Preflight + main
 
 PREFLIGHT_LOG_LEVEL=INFO
-PREFLIGHT_REPORT_ONLY=false # true for status/info: report problems, don't die
+PREFLIGHT_REPORT_ONLY=false # true for status/info: only report, change nothing
 
 select_container_orchestrator() { #{{{
-  # Sets CONTAINER_ORCHESTRATOR to the first usable one. Without any, the
-  # read-only reports go on with the default, so they can show it as down.
+  # Sets CONTAINER_ORCHESTRATOR to the first usable one, restarting its
+  # service if needed. The read-only reports (status/info) never restart
+  # anything: they take the first installed one and show its real state.
   local level="$PREFLIGHT_LOG_LEVEL" orchestrator
+  if [[ "$PREFLIGHT_REPORT_ONLY" == true ]]; then
+    for orchestrator in "${CONTAINER_ORCHESTRATORS[@]}"; do
+      if type "$orchestrator" >&/dev/null; then
+        CONTAINER_ORCHESTRATOR="$orchestrator"
+        break
+      fi
+    done
+    CONTAINER_ORCHESTRATOR="${CONTAINER_ORCHESTRATOR:-${CONTAINER_ORCHESTRATORS[0]}}"
+    return 0
+  fi
+
   for orchestrator in "${CONTAINER_ORCHESTRATORS[@]}"; do
     if check_container_orchestrator "$orchestrator"; then
       log "$level" "Default container orchestrator: $orchestrator"
@@ -2181,11 +2193,6 @@ select_container_orchestrator() { #{{{
   done
 
   if [[ -z "$CONTAINER_ORCHESTRATOR" ]]; then
-    if [[ "$PREFLIGHT_REPORT_ONLY" == true ]]; then
-      CONTAINER_ORCHESTRATOR="${CONTAINER_ORCHESTRATORS[0]}"
-      log_warn "Container orchestrator ${CONTAINER_ORCHESTRATOR} is not available"
-      return 0
-    fi
     die_code "$EXIT_ENV" "One of following container orchestrators required: ${CONTAINER_ORCHESTRATORS[*]}"
   fi
 }

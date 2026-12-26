@@ -200,8 +200,8 @@ RESOURCES
 ✗ 1 problem, 1 warning
 ```
 
-It exits `1` when any check fails (warnings alone exit `0`), so it can back a
-monitoring probe. `--quiet` prints only failing checks and the summary, and
+It only reports: it never restarts a service. It exits `1` when any check
+fails (warnings alone exit `0`), so it can back a monitoring probe. `--quiet` prints only failing checks and the summary, and
 `--json` prints the same report as JSON:
 
 ```

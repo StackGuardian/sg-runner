@@ -351,18 +351,30 @@ container_case() {
 
 #{{{ unusable container orchestrator
 
-@test "select_container_orchestrator only warns for the read-only reports" {
-  export MOCK_SYSTEMCTL_EXIT=1
+@test "status and info never restart the container orchestrator" {
+  export MOCK_SYSTEMCTL_IS_ACTIVE_EXIT=3
   load_main
   PREFLIGHT_REPORT_ONLY=true
 
   run select_container_orchestrator
   assert_success
-  assert_output --partial "WARN: Container orchestrator docker is not available"
+  assert_output ""
+  refute_called systemctl
 
   # Directly, to see the global.
   select_container_orchestrator
   assert_equal "$CONTAINER_ORCHESTRATOR" "docker"
+}
+
+@test "other commands restart an inactive container orchestrator, with a warning" {
+  export MOCK_SYSTEMCTL_IS_ACTIVE_EXIT=3
+  load_main
+  PREFLIGHT_REPORT_ONLY=false
+
+  run select_container_orchestrator
+  assert_success
+  assert_output --partial "WARN: Service docker was not active, restarting it.."
+  assert_called systemctl "reload-or-restart docker"
 }
 
 @test "select_container_orchestrator exits 6 for every other command" {
@@ -375,7 +387,7 @@ container_case() {
   assert_output --partial "One of following container orchestrators required: docker"
 }
 
-@test "status still reports, as JSON too, when docker cannot be started" {
+@test "status still reports, as JSON too, when docker is down" {
   export MOCK_SYSTEMCTL_EXIT=1
   export MOCK_SYSTEMCTL_IS_ACTIVE="inactive"
   load_main
