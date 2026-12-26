@@ -11,8 +11,9 @@ name: k8s-release
 # chart's appVersion. Nothing published is ever overwritten: an existing image
 # tag or chart version fails the run, and so does a lookup that can't confirm the
 # version is absent. GHCR denies access to a package that doesn't exist yet, so
-# the first release needs the repository variable K8S_FIRST_PUBLISH_VERSION set to
-# its version (see .github/scripts/require-absent.sh).
+# the first publish of a new package needs the repository variable
+# K8S_FIRST_PUBLISH_VERSION set to its version (see
+# .github/scripts/require-absent.sh).
 on:
   push:
     tags: ["k8s/v*"]
