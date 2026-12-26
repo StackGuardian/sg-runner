@@ -175,6 +175,11 @@ make e2e-fetch                                        # copy to test/e2e/results
 make e2e-down                                         # delete everything
 ```
 
+To test against another platform than production, also set `SG_BASE_API`
+(for example `SG_BASE_API=https://<api host>/api/v1`); `make e2e-run` passes
+it on to the host.
+
+
 `make e2e-up` creates one instance and one security group, which allows SSH
 from your current public IP only. If your IP changes, run it again. The host
 keeps the commit it cloned at first boot; to test a newer one, run

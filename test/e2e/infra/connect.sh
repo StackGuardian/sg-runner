@@ -7,7 +7,8 @@
 # Usage: connect.sh ssh [command...] | run | fetch
 #   ssh    open a shell on the host, or run one command there
 #   run    run test/e2e/runner-check.sh on the host; needs SG_ORG and
-#          SG_RUNNER_GROUP, asks for the node token on the terminal
+#          SG_RUNNER_GROUP, asks for the node token on the terminal. Set
+#          SG_BASE_API to test against another platform than production.
 #   fetch  copy the newest results to test/e2e/results/
 #
 # AWS credentials come from the environment (for example AWS_PROFILE).
@@ -83,7 +84,7 @@ cmd_ssh() {
 }
 
 cmd_run() { #{{{
-  local var missing=() values remote
+  local var missing=() values api remote preserve="SG_ORG,SG_RUNNER_GROUP,E2E_CONFIRM"
   for var in SG_ORG SG_RUNNER_GROUP; do
     [[ -n "${!var:-}" ]] || missing+=("$var")
   done
@@ -91,6 +92,12 @@ cmd_run() { #{{{
   connect
 
   printf -v values 'SG_ORG=%q SG_RUNNER_GROUP=%q' "$SG_ORG" "$SG_RUNNER_GROUP"
+  # main.sh reads SG_BASE_API; without it the host would talk to production.
+  if [[ -n "${SG_BASE_API:-}" ]]; then
+    printf -v api ' SG_BASE_API=%q' "$SG_BASE_API"
+    values+="$api"
+    preserve+=",SG_BASE_API"
+  fi
   remote="$(
     cat <<'REMOTE'
 echo "Waiting for the host setup to finish..."
@@ -104,7 +111,7 @@ cd /opt/sg-runner || exit 1
 REMOTE
   )"
   remote+=$'\n'"export E2E_CONFIRM=disposable $values"
-  remote+=$'\n'"sudo --preserve-env=SG_ORG,SG_RUNNER_GROUP,E2E_CONFIRM bash test/e2e/runner-check.sh"
+  remote+=$'\n'"sudo --preserve-env=${preserve} bash test/e2e/runner-check.sh"
   # -t: runner-check.sh asks for the token, and Ctrl-C must reach it.
   "${SSH[@]}" -t "ubuntu@$PUBLIC_IP" "$remote"
 }
