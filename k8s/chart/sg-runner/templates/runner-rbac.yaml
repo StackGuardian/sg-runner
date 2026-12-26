@@ -10,9 +10,11 @@ metadata:
     {{- include "sg-runner.labels" $component | nindent 4 }}
 automountServiceAccountToken: false
 ---
-# Step pods and their Secrets in the release namespace. Secrets are write
-# only: the broker never reads them back (they hold the steps' env and
-# registry credentials), so a leaked token can't list the namespace's Secrets.
+# Step pods and their Secrets in the release namespace. The broker never reads
+# Secrets back, so it gets no get or list on them. That is not a boundary:
+# whoever can create pods can mount any Secret or PVC of the namespace by name,
+# run as any of its service accounts and, as the namespace admits privileged
+# pods, take over a node. Hence a namespace of its own (README, "Namespace").
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

@@ -33,7 +33,8 @@ rules:
     verbs: ["list", "get", "patch", "delete"]
   # Reap Jobs deregister long-parked runners from their PVC; the scaler lists
   # them to find reaps in progress. Placeholder Jobs ask the cluster
-  # autoscaler for nodes (scaler.nudge).
+  # autoscaler for nodes (scaler.nudge). Creating Jobs is creating pods: it
+  # reaches as far as the runner Role's pod create ({{ $sts }}).
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["create", "get", "list", "delete"]

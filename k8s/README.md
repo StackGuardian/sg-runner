@@ -181,6 +181,10 @@ and the runners; see the chart README's Notes.
 
 - **Privileged pod.** The nested Docker daemon needs it; clusters that enforce
   restricted Pod Security reject it. Workflow steps run as unprivileged pods.
+- **Service accounts that create pods.** The steps broker creates pods and the
+  scaler creates Jobs, in a namespace that admits privileged pods. Either
+  identity can therefore read any Secret of the namespace and reach a node:
+  use a [namespace of its own](chart/sg-runner/README.md#namespace).
 - **Network isolation is opt-in.** Workflow containers can resolve cluster DNS
   and reach the Kubernetes API. The chart's NetworkPolicy
   (`networkPolicy.enabled`, with the cluster's CIDRs) blocks cluster ranges and

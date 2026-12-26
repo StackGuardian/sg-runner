@@ -48,6 +48,27 @@ Security, label the namespace first; the chart doesn't create or label it:
 kubectl label namespace sg-runner pod-security.kubernetes.io/enforce=privileged
 ```
 
+### Namespace
+
+Give the chart a namespace of its own, with no other Secrets or workloads in
+it. The runner's service account (used by the `steps` container) can create
+pods there, and the scaler's can create Jobs, which is the same thing (so can
+the uninstall hook's, while it runs). Anyone who gets hold of one of these
+identities can:
+
+- mount any Secret or PVC of the namespace in a pod and read it, without any
+  permission to read Secrets,
+- run a pod as any other service account of the namespace, with its
+  permissions,
+- start a privileged pod, since the namespace admits them, and through it
+  reach the node: its files, its other pods and their credentials.
+
+The chart's Roles only cover their own namespace, but the last point reaches
+past it. Run the runners on nodes of their own (`runner.nodeSelector`,
+`runner.tolerations`) if the cluster also runs other workloads. That keeps
+other pods off the runners' nodes; it doesn't stop a pod created with these
+identities from choosing another node, which takes an admission policy.
+
 A release name that contains `sg-runner` is used as is for the StatefulSet:
 release `sg-runner` gives pods `sg-runner-N` and PVCs `state-sg-runner-N` /
 `docker-sg-runner-N`. Other release names get `<release>-sg-runner`. Don't rename an existing install: the runners
@@ -114,8 +135,10 @@ controllers, which call it over a unix socket.
   by the run controllers and the step pods.
 - **API access.** The runner pod gets a ServiceAccount (`<statefulset>`) with a
   Role for pods (create, get, list, watch, patch, delete), `pods/log` (get)
-  and Secrets (create, delete only: never read back). Pod-level token
-  automount stays off; only the `steps` container mounts a token.
+  and Secrets (create, delete only: the broker never reads them back).
+  Pod-level token automount stays off; only the `steps` container mounts a
+  token. The missing read access to Secrets doesn't protect them: creating
+  pods is enough to mount them ([Namespace](#namespace)).
 - **Logs**: steps are pods, so
   `kubectl logs -l app.kubernetes.io/component=step` shows them. Finished
   step pods stay for `runner.steps.finishedTTL` (1h), labeled with their

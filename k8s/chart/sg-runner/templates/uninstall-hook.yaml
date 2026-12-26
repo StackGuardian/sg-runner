@@ -53,7 +53,8 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["list", "delete"]
-  # Reap Jobs deregister each runner from its state PVC.
+  # Reap Jobs deregister each runner from its state PVC. Creating Jobs is
+  # creating pods, as for the scaler.
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["create", "get", "list", "delete"]
