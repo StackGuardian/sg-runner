@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Mock: logger (syslog/journald, used with --syslog)
+# Records the call; never writes to the host's journal.
+# Exit code override: $MOCK_LOGGER_EXIT (default: 0).
+printf '%s\n' "logger $*" >>"${MOCK_CALL_LOG}"
+
+exit "${MOCK_LOGGER_EXIT:-0}"

@@ -32,3 +32,15 @@ jobs:
       # (it is vendored).
       - name: Unit + smoke tiers
         run: make test-unit test-smoke
+
+  logs-replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      # Replays every register/deregister/clean/prune/status scenario through
+      # the real main.sh with stubbed host commands, asserting each exit code
+      # and that no secret reaches console output or the log file.
+      - name: Logging scenario replay
+        run: make test-logs-check

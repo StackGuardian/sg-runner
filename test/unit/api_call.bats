@@ -3,7 +3,7 @@
 # Unit tests for api_call: status-code parsing, body extraction, and the
 # proxy double-status edge case. api_call sets globals (response/status_code/
 # message/data) so we call it DIRECTLY (not via `run`) to inspect them, and use
-# `run` only for the paths that exit (empty response / missing status line).
+# `run` only to assert its return code. It never exits: failures return 1.
 
 setup() {
   load "${BATS_TEST_DIRNAME}/../helpers/load.bash"
@@ -114,22 +114,64 @@ fixture() {
   assert_failure 1
 }
 
-@test "api_call empty response calls err and exits" {
+@test "api_call empty response returns 1 with message, without exiting" {
   export MOCK_CURL_OUTPUT=""
   load_main
 
   run api_call "POST" "https://api.example/x/"
-  assert_failure
-  assert_output --partial "Empty response"
+  assert_failure 1
+
+  # Called directly: the shell survives and the reason is left in $message.
+  local rc=0
+  api_call "POST" "https://api.example/x/" || rc=$?
+  assert_equal "$rc" "1"
+  assert_equal "$message" "Empty response received"
+  assert_equal "$status_code" ""
 }
 
-@test "api_call with no status line exits with Unknown status code" {
+@test "api_call fails on a truncated response without logging any of the body" {
+  local full
+  full="$(fixture register_with_secrets.http)"
+  # Cut inside the JSON body, after the last secret.
+  export MOCK_CURL_OUTPUT="${full%\"\}]*}"
+  export MOCK_CURL_EXIT=18
+  export LOG_DEBUG="true"
+  load_main
+
+  # Sanity: the cut kept the secrets and broke the JSON.
+  [[ "$MOCK_CURL_OUTPUT" == *"ACTCODE-ZZZ-9f8e7d6c5b4a" ]]
+
+  run api_call "POST" "https://api.example/x/"
+  assert_failure 1
+  assert_output --partial "POST https://api.example/x/: Request failed (curl exit 18)"
+  local secret
+  for secret in "act-id-0a1b2c3d4e5f6789" "ACTCODE-ZZZ-9f8e7d6c5b4a" "sig-SECRET-0123456789ab"; do
+    refute_output --partial "$secret"
+    if grep -qF "$secret" "$LOG_FILE"; then
+      fail "secret leaked to LOG_FILE: $secret"
+    fi
+  done
+
+  # Same with a payload (the other curl call).
+  local rc=0
+  api_call "POST" "https://api.example/x/" '{"k":"v"}' || rc=$?
+  assert_equal "$rc" "1"
+  assert_equal "$message" "Request failed (curl exit 18)"
+  assert_equal "$status_code" ""
+  assert_equal "$data" ""
+}
+
+@test "api_call with no status line returns 1 with Unknown status code" {
   export MOCK_CURL_OUTPUT="$(fixture 200_no_status.http)"
   load_main
 
   run api_call "POST" "https://api.example/x/"
-  assert_failure
-  assert_output --partial "Unknown status code"
+  assert_failure 1
+
+  local rc=0
+  api_call "POST" "https://api.example/x/" || rc=$?
+  assert_equal "$rc" "1"
+  assert_equal "$message" "Unknown status code"
 }
 
 @test "api_call without payload does NOT pass -d to curl" {

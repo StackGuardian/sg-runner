@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mock: df
-# Records the call. main.sh runs `df -h --total /var | awk '/^total/ ...'`, so
-# the default output carries a `total` line with a size + use% the awk parses.
+# Records the call. main.sh runs `df -P -h /var | awk 'NR == 2 ...'`, so the
+# default output's second line is the data row (size, used, use%).
 #   $MOCK_DF_OUTPUT (default: a df table ending in a `total` line)
 #   $MOCK_DF_EXIT   (default: 0)
 printf '%s\n' "df $*" >>"${MOCK_CALL_LOG}"

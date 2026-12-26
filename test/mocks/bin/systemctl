@@ -4,12 +4,15 @@
 #   is-active     -> $MOCK_SYSTEMCTL_IS_ACTIVE   (default: active)
 #   is-enabled    -> $MOCK_SYSTEMCTL_IS_ENABLED  (default: enabled)
 # All other subcommands (status, restart, reload-or-restart, stop, daemon-reload)
-# just succeed. Exit code override: $MOCK_SYSTEMCTL_EXIT (default: 0).
+# just succeed. Exit code overrides:
+#   $MOCK_SYSTEMCTL_EXIT            every subcommand  (default: 0)
+#   $MOCK_SYSTEMCTL_IS_ACTIVE_EXIT  is-active only    (default: $MOCK_SYSTEMCTL_EXIT)
 printf '%s\n' "systemctl $*" >>"${MOCK_CALL_LOG}"
 
 case "$1" in
   is-active)
     echo "${MOCK_SYSTEMCTL_IS_ACTIVE:-active}"
+    exit "${MOCK_SYSTEMCTL_IS_ACTIVE_EXIT:-${MOCK_SYSTEMCTL_EXIT:-0}}"
     ;;
   is-enabled)
     echo "${MOCK_SYSTEMCTL_IS_ENABLED:-enabled}"
