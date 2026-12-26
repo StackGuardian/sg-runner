@@ -92,11 +92,14 @@ resource "aws_security_group" "host" {
 # session.
 resource "aws_instance" "host" {
   # insecure_value: the image ID is public, no need to hide it in the plan.
-  ami                         = data.aws_ssm_parameter.ubuntu.insecure_value
-  instance_type               = var.instance_type
-  subnet_id                   = data.aws_subnet.host.id
-  vpc_security_group_ids      = [aws_security_group.host.id]
-  associate_public_ip_address = true
+  ami                    = data.aws_ssm_parameter.ubuntu.insecure_value
+  instance_type          = var.instance_type
+  subnet_id              = data.aws_subnet.host.id
+  vpc_security_group_ids = [aws_security_group.host.id]
+  # Public on purpose: the host needs outbound internet to register, and SSH
+  # from the one address the security group allows. NOSONAR marks this as
+  # reviewed for SonarCloud (terraform:S6329).
+  associate_public_ip_address = true # NOSONAR
 
   # The host shuts itself down after ttl_hours, which deletes it.
   instance_initiated_shutdown_behavior = "terminate"
