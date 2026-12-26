@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#
+# Runs once, as root, at the first boot of the end-to-end host.
+
+# First, so that a host whose setup fails goes away too: shutting down
+# terminates the instance.
+shutdown -h +${ttl_minutes}
+
+exec >>/var/log/sg-runner-e2e-setup.log 2>&1
+set -euxo pipefail
+
+export DEBIAN_FRONTEND=noninteractive
+
+# Ubuntu's own first-boot jobs may hold the apt locks.
+retry() {
+  local try
+  for try in {1..10}; do
+    "$@" && return 0
+    echo "Attempt $try failed: $*"
+    sleep 15
+  done
+  return 1
+}
+
+retry apt-get update
+retry apt-get -o DPkg::Lock::Timeout=300 install -y docker.io jq git ec2-instance-connect
+systemctl enable --now docker
+
+# Ubuntu's background updates would hold the apt lock or restart docker in the
+# middle of a registration. Not worth it on a host that lives a few hours.
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true
+
+git clone --depth 1 --branch '${git_ref}' '${repo_url}' /opt/sg-runner
+
+# Last: connect.sh takes this file as "setup succeeded".
+touch /opt/sg-runner-e2e-ready

@@ -156,6 +156,48 @@ yourself and rotate the node token.
 
 Finish with `deregister`, then throw the host away.
 
+#### Throwaway host with OpenTofu
+
+`test/e2e/infra/` creates a host for this check in your own AWS account. You
+need:
+
+- OpenTofu and the AWS CLI v2;
+- AWS credentials, selected with `AWS_PROFILE`;
+- a default VPC in the region (`eu-north-1` unless you set `region`), or the ID
+  of a public subnet in `subnet_id`;
+- your branch pushed: the host clones the branch you are on from GitHub.
+
+```sh
+export AWS_PROFILE=my-profile
+make e2e-up                                           # create the host
+SG_ORG=my-org SG_RUNNER_GROUP=my-test-group make e2e-run
+make e2e-fetch                                        # copy to test/e2e/results/
+make e2e-down                                         # delete everything
+```
+
+`make e2e-up` creates one instance and one security group, which allows SSH
+from your current public IP only. If your IP changes, run it again. The host
+keeps the commit it cloned at first boot; to test a newer one, run
+`make e2e-up E2E_TOFU_ARGS=-replace=aws_instance.host`. `E2E_TOFU_ARGS` also
+takes the settings from `variables.tf`, for example `-var=ttl_hours=8`.
+
+`make e2e-run` waits for the host setup and then asks for the node token. The
+token is typed at that prompt and never stored: it is not in OpenTofu, its state
+or the host setup. `make e2e-fetch` copies the newest archive or, when there is
+none, the newest results directory. It refuses a directory without the
+`SCAN_CLEAN` file, which the script writes only after a leak scan that found
+nothing.
+
+The host terminates itself `ttl_hours` (default 4) after its first boot. The
+security group and the local state stay behind, so run `make e2e-down` anyway.
+A reboot cancels the timer.
+
+`make e2e-ssh` opens a shell, for example for the two checks above. It uses EC2
+Instance Connect with a new key for every connection, so there is no SSH key to
+create or keep. The host has no IAM role, because a runner should not have one,
+and Session Manager is not used: registration re-points the SSM agent of the
+host, so a session would drop in the middle of the check.
+
 ## Linting & conventions
 
 `make lint` (also a CI job) runs `shellcheck` two ways over `main.sh`, the mock

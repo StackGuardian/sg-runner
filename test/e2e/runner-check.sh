@@ -325,6 +325,7 @@ report_leak() { #{{{
 leak_scan() { #{{{
   local file signature mode start=$SECONDS
   case_begin leak-scan
+  rm -f "$E2E_OUT/SCAN_CLEAN"
   CASE_STATUS[leak-scan]="PASS"
 
   if [[ -f "$LOG_FILE" ]]; then
@@ -362,6 +363,9 @@ leak_scan() { #{{{
   if [[ "$LEAK_FOUND" == true ]]; then
     printf '\nWARNING: a secret leaked. %s now contains it:\n' "$E2E_OUT"
     echo "do not share that folder, and rotate the runner node token."
+  else
+    # Marks the results as safe to copy off the host (see infra/connect.sh).
+    : >"$E2E_OUT/SCAN_CLEAN" || fail_case leak-scan "could not write SCAN_CLEAN"
   fi
   return 0
 }

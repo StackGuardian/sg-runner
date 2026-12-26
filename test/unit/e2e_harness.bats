@@ -225,6 +225,21 @@ FAKE
   done
 }
 
+@test "leak_scan marks clean results with SCAN_CLEAN" {
+  write_log "clean"
+  [[ ! -e "$E2E_OUT/SCAN_CLEAN" ]]
+  leak_scan >"$CONSOLE"
+  [[ -f "$E2E_OUT/SCAN_CLEAN" && ! -s "$E2E_OUT/SCAN_CLEAN" ]]
+}
+
+@test "leak_scan leaves no SCAN_CLEAN when it finds a secret" {
+  write_log "clean"
+  touch "$E2E_OUT/SCAN_CLEAN"
+  echo "token is ${TOKEN}." >"$E2E_OUT/01-demo.err"
+  leak_scan >"$CONSOLE"
+  [[ "$LEAK_FOUND" == true && ! -e "$E2E_OUT/SCAN_CLEAN" ]]
+}
+
 @test "leak_scan fails when others can read the log file" {
   write_log "clean" 644
   leak_scan >"$CONSOLE"
