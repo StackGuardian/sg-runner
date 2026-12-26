@@ -149,18 +149,22 @@ install_stubs() { #{{{
     "$@"
   }
 
-  # Only ever delete inside the demo dir or the temp dir.
+  # macOS mktemp ignores TMPDIR when it gets no template, so pass one.
+  mktemp() { command mktemp "${@:-${DEMO_DIR}/tmp/tmp.XXXXXXXXXX}"; }
+
+  # Only ever delete inside the demo dir: main.sh's cleanup names real system
+  # paths. Both sides are resolved first (the macOS temp dir is a symlink).
   rm() {
-    local arg
+    local arg root="" parent
+    [[ -n "$DEMO_DIR" ]] && root="$(CDPATH='' cd -- "$DEMO_DIR" 2>/dev/null && pwd -P)"
     for arg in "$@"; do
       [[ "$arg" == -* ]] && continue
-      case "$(cd "$(dirname "$arg")" 2>/dev/null && pwd)/" in
-      "$DEMO_DIR"/* | "${TMPDIR%/}"/* | /tmp/*) ;;
-      *)
+      parent=""
+      [[ -n "$arg" ]] && parent="$(CDPATH='' cd -- "$(dirname -- "$arg")" 2>/dev/null && pwd -P)"
+      if [[ -z "$root" || -z "$parent" || "${parent}/" != "${root}/"* ]]; then
         echo "(demo) not removing $arg" >&2
         return 0
-        ;;
-      esac
+      fi
     done
     command rm "$@"
   }
@@ -331,8 +335,13 @@ run_scenario() { #{{{
 
   export DEMO_SCENARIO="$scenario"
   export DEMO_DIR="${DEMO_ROOT}/${mode}/${scenario}"
-  mkdir -p "$DEMO_DIR"
+  # Temp files stay inside the demo dir too; the rm stub refuses anything else.
+  export TMPDIR="${DEMO_DIR}/tmp"
+  mkdir -p "$TMPDIR"
   cd "$DEMO_DIR" || exit 1
+
+  # With a proxy set, register would configure it on the host.
+  unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
 
   export HOME="$DEMO_DIR"
   export LOG_FILE="${DEMO_DIR}/sg_runner.log"
@@ -523,8 +532,11 @@ main_demo() { #{{{
 
 #}}}: Running
 
-if [[ "${1:-}" == "--run" ]]; then
-  run_scenario "$2" "$3"
-else
-  main_demo "$@"
+# Only run when executed directly; tests source this file for the stubs.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  if [[ "${1:-}" == "--run" ]]; then
+    run_scenario "$2" "$3"
+  else
+    main_demo "$@"
+  fi
 fi

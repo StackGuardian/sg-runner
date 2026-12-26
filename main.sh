@@ -97,6 +97,7 @@ LOG_ROTATE_BYTES="${LOG_ROTATE_BYTES:=5242880}"
 LOG_LEVEL="${LOG_LEVEL:=info}"           # console only: error|warn|info|debug
 LOG_SYSLOG="${LOG_SYSLOG:=false}"        # also send log lines to syslog/journald
 LOG_HEARTBEAT_SECS="${LOG_HEARTBEAT_SECS:=30}" # non-TTY progress line interval
+LOG_SINK_WAIT_SECS="${LOG_SINK_WAIT_SECS:=5}"  # max wait for a finished step's output
 [[ -n "${RUN_ID:-}" ]] || printf -v RUN_ID '%04x%04x' "$RANDOM" "$RANDOM"
 LOG_CONSOLE_FD=2   # dup of the original stderr once log_init has run
 LOG_TTY=false      # console is an interactive terminal
@@ -199,9 +200,11 @@ _mask() { #{{{
 
 redact_json() { #{{{
   # Mask string values of sensitive-looking keys; a backstop for secrets that
-  # were never registered. Non-JSON input is passed through unchanged.
-  local json="$1"
-  jq -c '
+  # were never registered. Text that looks like JSON but does not parse (e.g. a
+  # truncated response) can't be masked by key, so it is never printed; other
+  # text (an HTML error page) is cut to one short line.
+  local json="$1" redacted start
+  if redacted="$(jq -c '
     def walk(f): . as $in
       | if type == "object" then reduce keys_unsorted[] as $k ({}; . + {($k): ($in[$k] | walk(f))}) | f
         elif type == "array" then map(walk(f)) | f
@@ -210,7 +213,18 @@ redact_json() { #{{{
       if (.key | test("token|secret|password|activation|signature|apikey|authorization"; "i"))
         and (.value | type == "string")
       then .value = "****" else . end) else . end)
-  ' <<<"$json" 2>/dev/null || printf '%s\n' "$json"
+  ' <<<"$json" 2>/dev/null)"; then
+    printf '%s\n' "$redacted"
+    return 0
+  fi
+
+  start="${json#"${json%%[![:space:]]*}"}"
+  if [[ "$start" == "{"* || "$start" == "["* ]]; then
+    printf '<unparseable JSON response, %s bytes, not logged>\n' "$(($(printf '%s' "$json" | wc -c)))"
+  else
+    json="${json//$'\n'/ }"
+    printf '%s\n' "${json:0:300}"
+  fi
 }
 #}}}: redact_json
 
@@ -479,16 +493,20 @@ _step_end() { #{{{
 
 _step_output_tail() { #{{{
   # Usage: _step_output_tail <byte_offset>; last command lines of this step.
+  # Concurrent runs share LOG_FILE, so only lines with this run's ID count.
   [[ "$LOG_TO_FILE" == true && -r "$LOG_FILE" ]] || return 0
-  tail -c +"$(($1 + 1))" "$LOG_FILE" |
-    awk '$3 == "OUT" { sub(/^[^ ]+ [^ ]+ OUT +/, ""); print "    " $0 }' |
+  local offset="$1"
+  # Another run rotated the file: the offset belongs to the old one.
+  ((offset > $(wc -c <"$LOG_FILE"))) && offset=0
+  tail -c +"$((offset + 1))" "$LOG_FILE" |
+    awk -v run_id="$RUN_ID" '$2 == run_id && $3 == "OUT" { sub(/^[^ ]+ [^ ]+ OUT +/, ""); print "    " $0 }' |
     tail -n 10 >&"$LOG_CONSOLE_FD"
 }
 #}}}: _step_output_tail
 
 step() { #{{{
   # Usage: step <message> <command> [args...]; returns the command's exit code.
-  local msg="$1" rc offset sink_fd sink_pid
+  local msg="$1" rc offset sink_fd sink_pid sink_polls
   shift
   log_init
 
@@ -508,7 +526,13 @@ step() { #{{{
   rc=$?
   exec {sink_fd}>&-
   _spinner_stop
-  wait "$sink_pid" 2>/dev/null
+  # A child the command left behind may still hold the pipe open, and the sink
+  # only ends at EOF: give it a bounded time instead of waiting for that child.
+  sink_polls=$((LOG_SINK_WAIT_SECS * 10))
+  while kill -0 "$sink_pid" 2>/dev/null && ((sink_polls-- > 0)); do
+    sleep 0.1
+  done
+  kill -0 "$sink_pid" 2>/dev/null || wait "$sink_pid" 2>/dev/null
 
   _step_end "$rc"
   ((rc != 0)) && ! is_debug && _step_output_tail "$offset"
@@ -1023,7 +1047,7 @@ api_call() { #{{{
   # Side effects: sets globals `response`, `status_code`, `message`, `data`.
   # Returns 1 on any failure (including no response); never exits.
   local method="$1" call_url="$2" payload="${3:-}"
-  local curl_config full_response
+  local curl_config curl_rc full_response
 
   curl_config=$(mktemp)
   chmod 600 "$curl_config"
@@ -1038,15 +1062,25 @@ EOF
       -K "$curl_config" \
       -d "$payload" \
       "${call_url}")
+    curl_rc=$?
   else
     response=$(curl --max-time 10 -i -s \
       -X "$method" \
       -K "$curl_config" \
       "${call_url}")
+    curl_rc=$?
   fi
   rm -f "$curl_config"
 
   status_code=""
+  # A failed transfer may still have delivered part of a body with credentials
+  # in it: don't parse it and don't log any of it.
+  if ((curl_rc != 0)); then
+    message="Request failed (curl exit ${curl_rc})"
+    data=""
+    log_debug "${method} ${call_url}: ${message}"
+    return 1
+  fi
   if [[ -z "$response" ]]; then
     message="Empty response received"
     data=""
@@ -1119,8 +1153,9 @@ patch_json() { #{{{
 #{{{ Services
 
 check_systemctl_status() { #{{{
+  # Usage: check_systemctl_status <service> [log level of the restart notice]
   if ! systemctl is-active "$1" >&/dev/null; then
-    log_debug "Reloading/restarting service ${1}.."
+    log "${2:-DEBUG}" "Service ${1} was not active, restarting it.."
     if ! systemctl reload-or-restart "$1" 2>/dev/null; then
       return 2
     fi
@@ -1143,7 +1178,8 @@ check_systemctl_ecs_status() { #{{{
 
 check_container_orchestrator() { #{{{
   if type "$1" >&/dev/null; then
-    check_systemctl_status "$1"
+    # A warning, so a restart is never silent (status runs this check too).
+    check_systemctl_status "$1" WARN
     return $?
   else
     return 1
@@ -1594,39 +1630,48 @@ restart_ssm_agent() { #{{{
 #}}}: restart_ssm_agent
 
 wait_for_ecs_agent() { #{{{
-  # Poll until the ecs-agent container is healthy. Fails when the agent logs
-  # a registration error, the installer exits unsuccessfully, or the agent is
-  # still unhealthy ECS_AGENT_HEALTH_TIMEOUT seconds after the installer
-  # finished; the reason is left in ECS_REGISTRATION_ERROR.
+  # Poll until the installer has finished successfully and the ecs-agent
+  # container is healthy. A healthy container alone is not enough: it may be
+  # left over from an earlier attempt. Fails when the agent logs a registration
+  # error, the installer exits unsuccessfully, the agent is still unhealthy
+  # ECS_AGENT_HEALTH_TIMEOUT seconds after the installer finished, or the
+  # installer is still running that long after the agent became healthy; the
+  # reason is left in ECS_REGISTRATION_ERROR.
   local installer_pid="$1" installer_done=false installer_rc installer_done_at
-  local health log_path full_err_msg reason detail
+  local health healthy_at="" log_path full_err_msg reason detail
 
   ECS_REGISTRATION_ERROR=""
   while :; do
     health="$($CONTAINER_ORCHESTRATOR inspect ecs-agent --type container --format '{{.State.Health.Status}}' 2>/dev/null)"
-    [[ "$health" == "healthy" ]] && return 0
-    case "$health" in
-    "") ;;
-    starting) step_status agent "$health" warn ;;
-    unhealthy) step_status agent "$health" fail ;;
-    *) step_status agent "$health" ;;
-    esac
-    if [[ -z "$health" && "$installer_done" == false ]]; then
-      step_status "" "waiting for installer" warn
-    elif [[ -z "$health" ]]; then
-      step_status "" "waiting for agent container" warn
-    fi
+    if [[ "$health" == "healthy" ]]; then
+      healthy_at="${healthy_at:-$SECONDS}"
+    else
+      healthy_at=""
+      case "$health" in
+      "") ;;
+      starting) step_status agent "$health" warn ;;
+      unhealthy) step_status agent "$health" fail ;;
+      *) step_status agent "$health" ;;
+      esac
+      if [[ -z "$health" && "$installer_done" == false ]]; then
+        step_status "" "waiting for installer" warn
+      elif [[ -z "$health" ]]; then
+        step_status "" "waiting for agent container" warn
+      fi
 
-    log_path="$($CONTAINER_ORCHESTRATOR inspect ecs-agent --type container --format '{{.LogPath}}' 2>/dev/null)"
-    if [[ -n "$log_path" && -e "$log_path" ]]; then
-      full_err_msg=$(grep -ioa -m1 -P '(?<=\[error\] logger=structured ).*?(?=status code)' "$log_path" 2>/dev/null)
-      if [[ -n "$full_err_msg" ]]; then
-        log_debug "Full ECS agent error: $full_err_msg"
-        reason=$(echo "$full_err_msg" | grep -io -P '(?<=msg=\\\").*?(?=\\\")')
-        detail=$(echo "$full_err_msg" | grep -io -P '(?<=error=\\\").*?(?=\\)')
-        kill "$installer_pid" >&/dev/null
-        ECS_REGISTRATION_ERROR="${reason:-ECS agent registration failed}: ${detail}"
-        return 1
+      # Checked before the installer's exit code: when both are there, the
+      # agent's own error says more.
+      log_path="$($CONTAINER_ORCHESTRATOR inspect ecs-agent --type container --format '{{.LogPath}}' 2>/dev/null)"
+      if [[ -n "$log_path" && -e "$log_path" ]]; then
+        full_err_msg=$(grep -ioa -m1 -P '(?<=\[error\] logger=structured ).*?(?=status code)' "$log_path" 2>/dev/null)
+        if [[ -n "$full_err_msg" ]]; then
+          log_debug "Full ECS agent error: $full_err_msg"
+          reason=$(echo "$full_err_msg" | grep -io -P '(?<=msg=\\\").*?(?=\\\")')
+          detail=$(echo "$full_err_msg" | grep -io -P '(?<=error=\\\").*?(?=\\)')
+          kill "$installer_pid" >&/dev/null
+          ECS_REGISTRATION_ERROR="${reason:-ECS agent registration failed}: ${detail}"
+          return 1
+        fi
       fi
     fi
 
@@ -1639,10 +1684,19 @@ wait_for_ecs_agent() { #{{{
         return 1
       fi
       installer_done_at=$SECONDS
-      log_debug "ecs-anywhere-install.sh finished, waiting up to ${ECS_AGENT_HEALTH_TIMEOUT}s for the agent to become healthy.."
+      [[ "$health" == "healthy" ]] ||
+        log_debug "ecs-anywhere-install.sh finished, waiting up to ${ECS_AGENT_HEALTH_TIMEOUT}s for the agent to become healthy.."
     fi
 
-    if [[ "$installer_done" == true ]] && ((SECONDS - installer_done_at >= ECS_AGENT_HEALTH_TIMEOUT)); then
+    if [[ "$health" == "healthy" ]]; then
+      [[ "$installer_done" == true ]] && return 0
+      if ((SECONDS - healthy_at >= ECS_AGENT_HEALTH_TIMEOUT)); then
+        kill "$installer_pid" >&/dev/null
+        ECS_REGISTRATION_ERROR="ecs-anywhere-install.sh still running ${ECS_AGENT_HEALTH_TIMEOUT}s after the agent became healthy"
+        return 1
+      fi
+      step_status "" "finishing installation"
+    elif [[ "$installer_done" == true ]] && ((SECONDS - installer_done_at >= ECS_AGENT_HEALTH_TIMEOUT)); then
       ECS_REGISTRATION_ERROR="ECS agent not healthy ${ECS_AGENT_HEALTH_TIMEOUT}s after installation (last status: ${health:-unknown})"
       return 1
     fi
@@ -2018,7 +2072,7 @@ is_root() { #{{{
 
 init_args_are_valid() { #{{{
   if [[ ! "$1" =~ ^register$|^deregister$|^status$|^info$|^prune$|^cgroupsv2$|^clean$ ]]; then
-    die_usage "Provided option ${1} is invalid"
+    die_usage "Provided option ${1%%=*} is invalid"
   elif [[ "$1" == "cgroupsv2" && ! "$2" =~ ^enable$|^disable$ ]]; then
     die_usage "Arguments: enable, disable are required."
   elif [[ "$1" =~ register|deregister &&
@@ -2093,7 +2147,8 @@ parse_arguments() { #{{{
       ;;
     *)
       [[ -z "${1}" ]] && break
-      die_usage "Invalid argument: ${1}"
+      # Flag name only: the value of --flag=value may be a secret.
+      die_usage "Invalid argument: ${1%%=*}"
       ;;
     esac
   done
@@ -2105,6 +2160,36 @@ parse_arguments() { #{{{
 #{{{ Preflight + main
 
 PREFLIGHT_LOG_LEVEL=INFO
+PREFLIGHT_REPORT_ONLY=false # true for status/info: report problems, don't die
+
+select_container_orchestrator() { #{{{
+  # Sets CONTAINER_ORCHESTRATOR to the first usable one. Without any, the
+  # read-only reports go on with the default, so they can show it as down.
+  local level="$PREFLIGHT_LOG_LEVEL" orchestrator
+  for orchestrator in "${CONTAINER_ORCHESTRATORS[@]}"; do
+    if check_container_orchestrator "$orchestrator"; then
+      log "$level" "Default container orchestrator: $orchestrator"
+      if [[ "$orchestrator" == "podman" ]]; then
+        log_info "Container orchestrator not supported. Aborting.."
+        exit 0
+      fi
+      CONTAINER_ORCHESTRATOR="$orchestrator"
+      break
+    else
+      log "$level" "Container orchestrator $orchestrator not found. Trying next.."
+    fi
+  done
+
+  if [[ -z "$CONTAINER_ORCHESTRATOR" ]]; then
+    if [[ "$PREFLIGHT_REPORT_ONLY" == true ]]; then
+      CONTAINER_ORCHESTRATOR="${CONTAINER_ORCHESTRATORS[0]}"
+      log_warn "Container orchestrator ${CONTAINER_ORCHESTRATOR} is not available"
+      return 0
+    fi
+    die_code "$EXIT_ENV" "One of following container orchestrators required: ${CONTAINER_ORCHESTRATORS[*]}"
+  fi
+}
+#}}}: select_container_orchestrator
 
 preflight() { #{{{
   local level="$PREFLIGHT_LOG_LEVEL"
@@ -2126,23 +2211,7 @@ preflight() { #{{{
   done
   ((${#missing[@]} > 0)) && die_code "$EXIT_ENV" "Commands not installed: ${missing[*]}"
 
-  for orchestrator in "${CONTAINER_ORCHESTRATORS[@]}"; do
-    if check_container_orchestrator "$orchestrator"; then
-      log "$level" "Default container orchestrator: $orchestrator"
-      if [[ "$orchestrator" == "podman" ]]; then
-        log_info "Container orchestrator not supported. Aborting.."
-        exit 0
-      fi
-      CONTAINER_ORCHESTRATOR="$orchestrator"
-      break
-    else
-      log "$level" "Container orchestrator $orchestrator not found. Trying next.."
-    fi
-  done
-
-  if [[ -z $CONTAINER_ORCHESTRATOR ]]; then
-    die_code "$EXIT_ENV" "One of following container orchestrators required: ${CONTAINER_ORCHESTRATORS[*]}"
-  fi
+  select_container_orchestrator
 
   # Probe IMDSv2 (AWS); silently no-ops elsewhere.
   local imdsv2_token attached_iam_role
@@ -2168,6 +2237,8 @@ prescan_arguments() { #{{{
     --quiet) LOG_LEVEL=warn ;;
     --syslog) LOG_SYSLOG=true ;;
     --json) REPORT_JSON=true ;;
+    # Not a valid spelling, but the token must not leak while rejecting it.
+    --sg-node-token=*) log_secret_register "${arg#*=}" ;;
     esac
     [[ "$prev" == "--sg-node-token" ]] && log_secret_register "$arg"
     prev="$arg"
@@ -2175,6 +2246,28 @@ prescan_arguments() { #{{{
   return 0
 }
 #}}}: prescan_arguments
+
+_safe_args() { #{{{
+  # Usage: _safe_args <args...>; REPLY = the arguments with the node token
+  # masked in both spellings, whatever its length (_mask skips short values).
+  local arg prefix value prev="" safe=()
+  for arg in "$@"; do
+    if [[ "$prev" == "--sg-node-token" ]]; then
+      prefix="" value="$arg"
+    elif [[ "$arg" == "--sg-node-token="* ]]; then
+      prefix="--sg-node-token=" value="${arg#*=}"
+    else
+      safe+=("$arg")
+      prev="$arg"
+      continue
+    fi
+    ((${#value} >= 16)) && value="${value:0:4}****" || value="****"
+    safe+=("${prefix}${value}")
+    prev=""
+  done
+  REPLY="${safe[*]}"
+}
+#}}}: _safe_args
 
 main() { #{{{
   [[ "${*}" =~ --help || $# -lt 1 ]] && show_help && exit 0
@@ -2185,10 +2278,13 @@ main() { #{{{
   [[ "$1" =~ ^(status|info)$ ]] && ! is_debug && LOG_TO_FILE=false
   # Read-only reports stand alone: preflight chatter goes to debug, and with
   # --json stdout carries nothing but the JSON.
-  [[ "$1" =~ ^(status|info)$ ]] && PREFLIGHT_LOG_LEVEL=DEBUG
+  [[ "$1" =~ ^(status|info)$ ]] && PREFLIGHT_LOG_LEVEL=DEBUG PREFLIGHT_REPORT_ONLY=true
   [[ "$REPORT_JSON" == true ]] && ! is_debug && LOG_LEVEL=warn
   log_init
-  [[ "$1" =~ ^(register|deregister|clean|prune)$ ]] && _log_file INFO "--- sg-runner $* ---"
+  if [[ "$1" =~ ^(register|deregister|clean|prune)$ ]]; then
+    _safe_args "$@"
+    _log_file INFO "--- sg-runner ${REPLY} ---"
+  fi
 
   is_root && init_args_are_valid "$@"
 

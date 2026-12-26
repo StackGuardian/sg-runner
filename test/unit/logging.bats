@@ -129,11 +129,27 @@ SIGNATURE="sig-SECRET-0123456789ab"
   assert_output '{"a":{"SSMActivationCode":"****","ok":"v"},"list":[{"apiKey":"****","RunnerGroupSignature":"****"}]}'
 }
 
-@test "redact_json passes non-JSON through unchanged" {
+@test "redact_json prints non-JSON text on one line, cut to 300 characters" {
   load_main
 
-  run redact_json "<html>Bad Gateway</html>"
-  assert_output "<html>Bad Gateway</html>"
+  run redact_json $'<html>\nBad Gateway</html>'
+  assert_output "<html> Bad Gateway</html>"
+
+  local long
+  printf -v long '%0400d' 0
+  run redact_json "$long-end-<html>"
+  assert_output "${long:0:300}"
+}
+
+@test "redact_json never prints JSON-looking text it cannot parse" {
+  load_main
+
+  run redact_json $' \n{"SSMActivationCode":"'"$ACTIVATION_CODE"
+  assert_output "<unparseable JSON response, 48 bytes, not logged>"
+
+  run redact_json '[{"apiKey":"'"$ACTIVATION_CODE"
+  assert_output --partial "<unparseable JSON response"
+  refute_output --partial "$ACTIVATION_CODE"
 }
 
 @test "secrets never reach the log file or the console, even with --debug" {
@@ -178,6 +194,40 @@ SIGNATURE="sig-SECRET-0123456789ab"
   assert_success
   run grep -F "$TOKEN" "$LOG_FILE"
   assert_failure
+}
+
+@test "the run header and output never show a --sg-node-token=VALUE token" {
+  run bash "$SG_MAIN_SH" register --sg-node-token="$TOKEN" --organization o
+  assert_failure
+  refute_output --partial "$TOKEN"
+
+  run grep -F -- "--- sg-runner register --sg-node-token=sgto**** --organization o ---" "$LOG_FILE"
+  assert_success
+  run grep -F "$TOKEN" "$LOG_FILE"
+  assert_failure
+}
+
+@test "_safe_args masks short tokens completely in both spellings" {
+  load_main
+
+  _safe_args register --sg-node-token abc123 --organization o
+  assert_equal "$REPLY" "register --sg-node-token **** --organization o"
+  _safe_args register --sg-node-token=abc123 --organization o
+  assert_equal "$REPLY" "register --sg-node-token=**** --organization o"
+}
+
+@test "an invalid --flag=value argument is reported without its value" {
+  load_main
+
+  local value
+  for value in "$TOKEN" "abc123"; do
+    run parse_arguments --sg-node-token="$value"
+    assert_failure 2
+    assert_output --partial "Invalid argument: --sg-node-token"
+    refute_output --partial "$value"
+    run grep -F "$value" "$LOG_FILE"
+    assert_failure
+  done
 }
 
 #}}}: masking
@@ -236,6 +286,44 @@ SIGNATURE="sig-SECRET-0123456789ab"
   assert_failure 1
   assert_line --index 1 --regexp '^(✗|FAIL) Dying \([0-9]+s\)$'
   assert_line --index 2 "ERROR: kaboom"
+}
+
+@test "the failure tail shows only lines of this run" {
+  load_main
+
+  run step "Failing" bash -c '
+    echo "2026-01-01T00:00:00+0000 ffffffff OUT   foreign-line" >>"$LOG_FILE"
+    echo "own-line"
+    exit 1'
+  assert_failure 1
+  assert_line "    own-line"
+  refute_output --partial "foreign-line"
+}
+
+@test "the failure tail survives a log rotation during the step" {
+  load_main
+  # Padding, so the step's offset is past the end of the new file.
+  printf '%0500d\n' 0 >"$LOG_FILE"
+
+  run step "Failing" bash -c 'mv "$LOG_FILE" "${LOG_FILE}.1"; echo "own-line"; exit 1'
+  assert_failure 1
+  assert_line "    own-line"
+}
+
+@test "step does not wait for a leftover child that holds its output open" {
+  export LOG_SINK_WAIT_SECS=1
+  load_main
+  local pidfile="${SG_TEST_TMPDIR}/stray.pid" rc=0 start=$SECONDS elapsed
+
+  # Not via `run`: the sink outlives the step and would keep run's pipe open.
+  step "Leaky" bash -c 'sleep 30 & echo $! >"$1"; echo started' _ "$pidfile" || rc=$?
+  elapsed=$((SECONDS - start))
+  kill "$(<"$pidfile")"
+
+  assert_equal "$rc" "0"
+  ((elapsed <= 3)) || fail "step took ${elapsed}s"
+  run grep -E ' OUT   started$' "$LOG_FILE"
+  assert_success
 }
 
 #}}}: step
@@ -314,16 +402,52 @@ SIGNATURE="sig-SECRET-0123456789ab"
   assert_equal "$ECS_REGISTRATION_ERROR" "ecs-anywhere-install.sh exited with code 4"
 }
 
-@test "wait_for_ecs_agent succeeds once the agent is healthy" {
+@test "wait_for_ecs_agent succeeds once the agent is healthy and the installer is done" {
   export MOCK_DOCKER_INSPECT_OUTPUT="healthy"
+  export ECS_AGENT_POLL_INTERVAL=0.2
   load_main
   CONTAINER_ORCHESTRATOR="docker"
 
-  sleep 5 &
-  local pid=$!
-  run wait_for_ecs_agent "$pid"
-  kill "$pid" 2>/dev/null || true
-  assert_success
+  sleep 1 &
+  local pid=$! rc=0
+  wait_for_ecs_agent "$pid" || rc=$?
+
+  assert_equal "$rc" "0"
+  assert_equal "$ECS_REGISTRATION_ERROR" ""
+  run kill -0 "$pid"
+  assert_failure
+}
+
+@test "wait_for_ecs_agent fails when the installer exits non-zero even if a container is healthy" {
+  export MOCK_DOCKER_INSPECT_OUTPUT="healthy"
+  export ECS_AGENT_POLL_INTERVAL=0.2
+  load_main
+  CONTAINER_ORCHESTRATOR="docker"
+
+  bash -c 'exit 42' &
+  local rc=0
+  wait_for_ecs_agent "$!" || rc=$?
+
+  assert_equal "$rc" "1"
+  assert_equal "$ECS_REGISTRATION_ERROR" "ecs-anywhere-install.sh exited with code 42"
+}
+
+@test "wait_for_ecs_agent stops an installer that hangs after the agent became healthy" {
+  export MOCK_DOCKER_INSPECT_OUTPUT="healthy"
+  export ECS_AGENT_HEALTH_TIMEOUT=1
+  export ECS_AGENT_POLL_INTERVAL=0.2
+  load_main
+  CONTAINER_ORCHESTRATOR="docker"
+
+  sleep 30 &
+  local pid=$! rc=0
+  wait_for_ecs_agent "$pid" || rc=$?
+
+  assert_equal "$rc" "1"
+  assert_equal "$ECS_REGISTRATION_ERROR" "ecs-anywhere-install.sh still running 1s after the agent became healthy"
+  # Reap it first: a zombie still answers kill -0.
+  wait "$pid" || rc=$?
+  assert_equal "$rc" "143"
 }
 
 #}}}: wait_for_ecs_agent

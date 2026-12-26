@@ -159,7 +159,7 @@ Set the override env vars **before** calling the function under test. Use
 
 | Command     | stdout override (default)                                                              | exit override (default)     |
 | ----------- | -------------------------------------------------------------------------------------- | --------------------------- |
-| `systemctl` | `MOCK_SYSTEMCTL_IS_ACTIVE` (`active`), `MOCK_SYSTEMCTL_IS_ENABLED` (`enabled`)          | `MOCK_SYSTEMCTL_EXIT` (`0`) |
+| `systemctl` | `MOCK_SYSTEMCTL_IS_ACTIVE` (`active`), `MOCK_SYSTEMCTL_IS_ENABLED` (`enabled`)          | `MOCK_SYSTEMCTL_EXIT` (`0`); `MOCK_SYSTEMCTL_IS_ACTIVE_EXIT` (same as `MOCK_SYSTEMCTL_EXIT`) is the exit for `is-active` only |
 | `docker`    | `MOCK_DOCKER_PS_OUTPUT` (empty), `MOCK_DOCKER_INSPECT_OUTPUT` (`healthy`), `MOCK_DOCKER_SYSTEM_OUTPUT` / `MOCK_DOCKER_VOLUME_OUTPUT` (`Total reclaimed space: 0B`), `MOCK_DOCKER_LOGS_OUTPUT` (empty) | `MOCK_DOCKER_EXIT` (`0`) |
 | `curl`      | `MOCK_CURL_OUTPUT` (empty)                                                              | `MOCK_CURL_EXIT` (`0`)      |
 | `crontab`   | `MOCK_CRONTAB_LIST` (empty; used by `crontab -l`)                                       | `MOCK_CRONTAB_EXIT` (`0`)   |

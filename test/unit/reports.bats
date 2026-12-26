@@ -348,3 +348,60 @@ container_case() {
 }
 
 #}}}: container health
+
+#{{{ unusable container orchestrator
+
+@test "select_container_orchestrator only warns for the read-only reports" {
+  export MOCK_SYSTEMCTL_EXIT=1
+  load_main
+  PREFLIGHT_REPORT_ONLY=true
+
+  run select_container_orchestrator
+  assert_success
+  assert_output --partial "WARN: Container orchestrator docker is not available"
+
+  # Directly, to see the global.
+  select_container_orchestrator
+  assert_equal "$CONTAINER_ORCHESTRATOR" "docker"
+}
+
+@test "select_container_orchestrator exits 6 for every other command" {
+  export MOCK_SYSTEMCTL_EXIT=1
+  load_main
+  PREFLIGHT_REPORT_ONLY=false
+
+  run select_container_orchestrator
+  assert_failure 6
+  assert_output --partial "One of following container orchestrators required: docker"
+}
+
+@test "status still reports, as JSON too, when docker cannot be started" {
+  export MOCK_SYSTEMCTL_EXIT=1
+  export MOCK_SYSTEMCTL_IS_ACTIVE="inactive"
+  load_main
+  PREFLIGHT_REPORT_ONLY=true
+  init_diagnostic_dir
+  select_container_orchestrator
+  REPORT_JSON=true
+
+  run --separate-stderr doctor
+  assert_failure 1
+  assert_equal "$(jq -r '.services.docker.state' <<<"$output")" "inactive"
+}
+
+@test "restarting the container orchestrator is a warning; other services stay at debug" {
+  export MOCK_SYSTEMCTL_IS_ACTIVE_EXIT=3
+  load_main
+
+  run check_container_orchestrator docker
+  assert_success
+  assert_output "WARN: Service docker was not active, restarting it.."
+
+  # ecs is stopped by deregister, so restarting it on the next register is normal.
+  run check_systemctl_status ecs
+  assert_success
+  assert_output ""
+  assert_called systemctl "reload-or-restart docker"
+}
+
+#}}}: unusable container orchestrator
