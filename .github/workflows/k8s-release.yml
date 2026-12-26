@@ -219,5 +219,6 @@ jobs:
           - \`$REGISTRY/sg-runner-k8s:$VERSION\`
           - \`$REGISTRY/sg-runner-scaler:$VERSION\`
           EOF
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          # Never "latest": that is the VM runner's release.
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "Kubernetes runner $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"
