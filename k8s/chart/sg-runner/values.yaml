@@ -163,7 +163,8 @@ runner:
   reregisterOnResize: true
 
   # Upper bound on how long a terminating runner waits for running workflows
-  # (the ecs-agent preStop drain) before it is killed.
+  # (the ecs-agent preStop drain) before it is killed. With the scaler, must be
+  # less than scaler.parkTTL.
   terminationGracePeriodSeconds: 3600
 
   podAnnotations: {}
@@ -207,6 +208,8 @@ scaler:
   # Park the highest awake runner after it has been idle this long.
   idleSeconds: 60
   # Deregister runners parked longer than this (12h) and delete their PVCs.
+  # Must be greater than runner.terminationGracePeriodSeconds: parking starts
+  # with the scale-down, while the pod may still be finishing workflows.
   parkTTL: 43200
   # Queued workflows with an idle awake runner for this long are treated as
   # too big for any runner: warn and stop scaling out for them.

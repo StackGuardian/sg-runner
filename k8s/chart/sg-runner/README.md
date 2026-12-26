@@ -228,7 +228,7 @@ older than `SG_PRUNE_UNTIL`.
 | `runner.steps.broker.resources` | 10m / 32Mi, limit 256Mi | |
 | `runner.steps.broker.extraEnv` | `[]` | Extra env vars for the broker. |
 | `runner.reregisterOnResize` | `true` | `SG_REREGISTER_ON_RESIZE` on the register init container: register an idle runner again when its registered size differs from what it now advertises ([Runner size](#runner-size)). |
-| `runner.terminationGracePeriodSeconds` | `3600` | Max wait for running workflows when a runner stops. |
+| `runner.terminationGracePeriodSeconds` | `3600` | Max wait for running workflows when a runner stops. With the scaler, must be less than `scaler.parkTTL`. |
 | `runner.podAnnotations` / `podLabels` / `nodeSelector` / `tolerations` / `affinity` | empty | Runner pod scheduling and metadata; `nodeSelector` and `tolerations` also apply to reap Jobs. |
 | `scaler.enabled` | `true` | Scaler Deployment + RBAC. When on, the chart leaves the StatefulSet's `replicas` to it. |
 | `scaler.image.repository` / `.tag` / `.pullPolicy` | `ghcr.io/stackguardian/sg-runner-scaler` / `""` / `IfNotPresent` | Scaler image (Go, distroless, non-root); also the steps broker's. Empty tag = `appVersion`. |
@@ -239,7 +239,7 @@ older than `SG_PRUNE_UNTIL`.
 | `scaler.max` | `10` | `SCALER_MAX`, also capped by `MaxNumberOfRunners`. |
 | `scaler.headroomPct` | `0` | `SCALER_HEADROOM_PCT`: capacity to keep free, 0 = off. |
 | `scaler.idleSeconds` | `60` | `SCALER_IDLE_SECONDS`: idle time before parking. |
-| `scaler.parkTTL` | `43200` | `SCALER_PARK_TTL`: parked time before reaping (deregister + delete PVCs). |
+| `scaler.parkTTL` | `43200` | `SCALER_PARK_TTL`: parked time before reaping (deregister + delete PVCs), counted from the scale-down. Must be greater than `runner.terminationGracePeriodSeconds`. |
 | `scaler.stuckSeconds` | `180` | `SCALER_STUCK_SECONDS`: queue + idle runner for this long = workflow too big. |
 | `scaler.settleTimeout` | `300` | `SCALER_SETTLE_TIMEOUT`: wait for a runner to connect. |
 | `scaler.interval` | `15` | `SCALER_INTERVAL`: seconds between decisions. |

@@ -122,6 +122,11 @@ expect_no_kind scaler-disabled Deployment
   || { echo "::error title=helm template::scenario 'scaler-disabled' should have only the runner's Role"; failed=1; }
 expect_no_kind scaler-disabled Job
 
+# A park TTL just above the termination grace period is fine, and a shorter one
+# doesn't matter without the scaler: nothing reaps then.
+render park-ttl-min "${CREDS[@]}" --set scaler.parkTTL=3601
+render park-ttl-without-scaler "${CREDS[@]}" --set scaler.enabled=false --set scaler.parkTTL=60
+
 # Without the scaler, the uninstall hook still cleans up, with its own Role.
 render uninstall-without-scaler "${CREDS[@]}" --set scaler.enabled=false
 expect_no_kind uninstall-without-scaler Deployment
@@ -284,6 +289,7 @@ reject old-native-steps 'nativeSteps|additional' "${CREDS[@]}" --set runner.nati
 reject pull-secret-empty-name 'imagePullSecrets' "${CREDS[@]}" --set-json 'imagePullSecrets=[{"name":""}]'
 reject replicas-without-lease 'leaderElection' "${CREDS[@]}" \
   --set scaler.replicas=2 --set scaler.leaderElection.enabled=false
+reject park-ttl-in-grace-period 'scaler.parkTTL' "${CREDS[@]}" --set scaler.parkTTL=3600
 echo "::endgroup::"
 
 if [[ $failed -ne 0 ]]; then

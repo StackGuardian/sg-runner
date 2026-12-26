@@ -5,6 +5,12 @@
 {{- if and (gt (int $s.replicas) 1) (not $s.leaderElection.enabled) }}
 {{- fail "scaler.replicas > 1 needs scaler.leaderElection.enabled: two scalers without a lease would fight over the runner StatefulSet's replicas" }}
 {{- end }}
+{{- /* The scaler counts parkTTL from the scale-down, while the pod may still
+be waiting for its workflows: it must not reap a runner that is still running. */}}
+{{- $grace := int $.Values.runner.terminationGracePeriodSeconds }}
+{{- if le (int $s.parkTTL) $grace }}
+{{- fail (printf "scaler.parkTTL (%d) must be greater than runner.terminationGracePeriodSeconds (%d): a runner could be reaped while its pod is still finishing workflows" (int $s.parkTTL) $grace) }}
+{{- end }}
 # Scaler for the runner StatefulSet. It owns spec.replicas.
 apiVersion: apps/v1
 kind: Deployment
