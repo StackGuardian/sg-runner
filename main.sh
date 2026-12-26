@@ -1578,7 +1578,7 @@ download_ecs_install_script() { #{{{
     return 1
 
   # Sanity check: must be a bash script
-  if ! head -1 "$dest" | grep -q '^#!/bin/bash'; then
+  if [[ "$(head -1 "$dest" 2>/dev/null)" != '#!/bin/bash'* ]]; then
     rm -f "$dest"
     echo "Downloaded script appears invalid: missing bash shebang"
     return 1

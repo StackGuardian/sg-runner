@@ -592,6 +592,11 @@ SIGNATURE="sig-SECRET-0123456789ab"
 @test "Ctrl-C stops main.sh and the shell that called it" {
   # A terminal Ctrl-C signals the whole foreground process group. The caller
   # only stops if main.sh dies by SIGINT, so a loop must not reach run 2.
+  #
+  # A shell that starts with SIGINT ignored (a background job of a
+  # non-interactive shell, for one) can never trap it, so there is nothing to
+  # test there.
+  [[ "$(trap -p INT)" == "trap -- '' SIGINT" ]] && skip "SIGINT is ignored in this environment"
   run bash -c '
     set -m
     bash -c "
@@ -602,7 +607,13 @@ SIGNATURE="sig-SECRET-0123456789ab"
       echo loop-finished
     " &
     pg=$!
-    sleep 1
+    # Wait until the step has really started (a fixed sleep is too short on a
+    # loaded machine), then give its command a moment to launch.
+    for _ in $(seq 1 100); do
+      grep -qs "STEP  Long step" "$LOG_FILE" && break
+      sleep 0.1
+    done
+    sleep 0.3
     kill -INT -"$pg"
     wait "$pg"
     echo "caller-rc=$?"'
