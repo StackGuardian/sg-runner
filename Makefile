@@ -8,7 +8,7 @@ TIERS := test/unit test/smoke
 
 .DEFAULT_GOAL := help
 
-.PHONY: help test test-unit test-smoke test-logs test-logs-list test-logs-check lint
+.PHONY: help test test-unit test-smoke test-logs test-logs-list test-logs-check test-e2e lint
 
 help: ## List the available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -32,7 +32,10 @@ test-logs-list: ## List the scenarios test-logs can replay
 test-logs-check: ## CI check: replay every scenario, assert exit codes and no leaked secrets
 	@bash test/demo/logs.sh --check
 
-SHELL_SOURCES := main.sh test/mocks/bin/* test/helpers/*.bash test/demo/*.sh
+test-e2e: ## Real-host check: run as root on a disposable Linux runner (see test/README.md)
+	@bash test/e2e/runner-check.sh
+
+SHELL_SOURCES := main.sh test/mocks/bin/* test/helpers/*.bash test/demo/*.sh test/e2e/*.sh
 
 lint: ## shellcheck correctness + modern-idiom gate (config in .shellcheckrc)
 	# General correctness (warnings and up); SC2034 is disabled in .shellcheckrc.
@@ -40,6 +43,7 @@ lint: ## shellcheck correctness + modern-idiom gate (config in .shellcheckrc)
 	shellcheck test/mocks/bin/*
 	shellcheck test/helpers/*.bash
 	shellcheck test/demo/*.sh
+	shellcheck test/e2e/*.sh
 	# Idiom gate: enforce [[ ]] over [ ] (SC2292) and command substitution over
 	# backticks (SC2006) across every shell source, regardless of severity.
 	shellcheck --include=SC2292,SC2006 $(SHELL_SOURCES)

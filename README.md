@@ -270,6 +270,7 @@ make test                                  # run the unit + smoke tiers
 make lint                                  # shellcheck: correctness + modern-idiom gate
 make test-logs                             # replay every logging scenario, to eyeball the output
 make test-logs-check                       # the same, asserting exit codes and no leaked secrets (CI)
+make test-e2e                              # real-host check, run as root on a disposable runner
 ```
 
 See [`test/README.md`](test/README.md) for the test harness contract, the mock

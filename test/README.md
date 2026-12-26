@@ -15,6 +15,7 @@ test/
   mocks/bin/           stub executables shadowing every external command
   unit/                pure-function tests (one function, no I/O)
   smoke/               CLI-contract tests (main.sh run as a subprocess)
+  e2e/                 real-host check, run by hand on a disposable host
   fixtures/            canned input files
 ```
 
@@ -104,10 +105,61 @@ libraries' own bats suites under `test/lib/` and errors out.
 Requires GNU bash 5+ first on `PATH` (Homebrew `/opt/homebrew/bin/bash` on
 macOS). The vendored `bats` runs under `/usr/bin/env bash`.
 
+### End-to-end check on a real host
+
+Everything above runs against stubs. `make test-e2e`
+(`test/e2e/runner-check.sh`) runs the real `main.sh` against the real platform,
+systemd, docker and ECS agent, records the output of every command, and scans
+the results and the log file for leaked secrets. Run it by hand, once, before a
+release that touches registration or logging. CI only tests its harness
+(`test/unit/e2e_harness.bats`).
+
+**Use a disposable host.** The script:
+
+- registers and deregisters a runner five times in the runner group you name
+  (one registration is interrupted on purpose);
+- deletes the local runner setup: `/etc/ecs`, `/var/lib/ecs`,
+  `/var/lib/amazon/ssm` and the other paths `main.sh clean` removes;
+- stops docker for a moment, so other containers on the host go down;
+- leaves docker, the SSM agent and the ECS packages installed.
+
+Prerequisites: a fresh Linux host with systemd (written for Ubuntu 24.04 on
+EC2), docker running, `jq`, internet access, root, and a node token for a runner
+group nothing else depends on. The script refuses to start on a host that is
+already a runner.
+
+```sh
+export SG_ORG=my-org SG_RUNNER_GROUP=my-test-group E2E_CONFIRM=disposable
+sudo --preserve-env=SG_ORG,SG_RUNNER_GROUP,E2E_CONFIRM bash test/e2e/runner-check.sh
+```
+
+`make test-e2e` does the same where `make` is installed. The script asks for the
+node token, so it stays out of the shell history; set `SG_NODE_TOKEN` to run
+without the question. Run it in the foreground (inside `tmux` if the connection
+may drop), not with `nohup` or `&`: the Ctrl-C case needs working signals.
+
+`--list` prints the cases, `--help` every setting. `E2E_SKIP="register-tty
+interrupt"` skips cases, and the deregistration that belongs to each. The leak
+scan always runs.
+
+**What to send back:** when every case passes, the script writes
+`e2e-results-<date>-<time>.tar.gz` and prints its path; send that file. When a
+case fails, send the results directory it names, unless the script says that a
+secret leaked or that the scan did not run. After a leak, keep the results to
+yourself and rotate the node token.
+
+**Two checks need your eyes.** Do them in a terminal on the same host:
+
+1. Run one `register` by hand and look at the spinner and the step lines.
+2. Run `register` again after a `deregister`, press Ctrl-C once during
+   "Verifying registration", and confirm that the prompt returns at once.
+
+Finish with `deregister`, then throw the host away.
+
 ## Linting & conventions
 
 `make lint` (also a CI job) runs `shellcheck` two ways over `main.sh`, the mock
-stubs, and the bash helpers:
+stubs, the bash helpers, and the demo and end-to-end scripts:
 
 1. **Correctness** — the default warning-and-up checks.
 2. **Modern-idiom gate** — enforces current Bash conventions regardless of
