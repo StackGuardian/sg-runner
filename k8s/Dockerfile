@@ -24,12 +24,12 @@ RUN apt-get update \
 
 # Docker engine + CLI (static build), run nested in the privileged container.
 RUN arch="$([ "$TARGETARCH" = arm64 ] && echo aarch64 || echo x86_64)" \
-  && curl -fsSL "https://download.docker.com/linux/static/stable/${arch}/docker-${DOCKER_VERSION}.tgz" \
+  && curl -fsSL --proto '=https' "https://download.docker.com/linux/static/stable/${arch}/docker-${DOCKER_VERSION}.tgz" \
     | tar -xz -C /usr/local/bin --strip-components=1
 
 # SSM agent. Unpacked rather than installed: the postinst expects systemd.
 # Staged first: extracting onto / would replace the merged-usr /lib symlink.
-RUN curl -fsSL -o /tmp/ssm.deb \
+RUN curl -fsSL --proto '=https' -o /tmp/ssm.deb \
     "https://s3.amazonaws.com/ec2-downloads-windows/SSMAgent/${SSM_AGENT_VERSION}/debian_${TARGETARCH}/amazon-ssm-agent.deb" \
   && mkdir /tmp/ssm \
   && dpkg-deb -x /tmp/ssm.deb /tmp/ssm \

@@ -86,7 +86,7 @@ jobs:
           version: ${{ matrix.helm }}
       - name: Install kubeconform
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/kubeconform.tar.gz" \
             "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
           echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP" kubeconform
