@@ -288,6 +288,125 @@ setup_registered_runner() {
 
 #}}}: resized_while_idle / cmd_register
 
+#{{{ registration settings
+
+SETTINGS_FILE_NAME=.registered-with
+
+# Usage: write_ecs_config <organization> <runner group>
+write_ecs_config() {
+  printf 'ECS_INSTANCE_ATTRIBUTES={"sg_organization":"%s","sg_runner_id":"abc123-runner","sg_runner_group_id":"%s"}\n' \
+    "$1" "$2" >"$ECS_CONFIG_DIR/ecs.config"
+}
+
+# A registered runner of the advertised size, with the settings it was
+# registered with on file.
+setup_recorded_runner() {
+  setup_registered_runner
+  fake_runner_group 200 2048 3840 0
+  write_ecs_config org group
+  export SG_BASE_API=https://api.example.com/api/v1
+  record_registration_settings
+}
+
+@test "cmd_register records the settings of a new registration, never the token" {
+  export SG_NODE_TOKEN=secret-node-token SG_ORGANIZATION=org SG_RUNNER_GROUP=group
+  export SG_BASE_API=https://api.example.com/api/v1
+  is_registered() { return 1; }
+  # As the API call does: replaces main.sh's globals with SG's own IDs.
+  fetch_organization_info() { ORGANIZATION_ID=/orgs/org; RUNNER_GROUP_ID=group; LOCAL_AWS_DEFAULT_REGION=eu-central-1; }
+  amazon-ssm-agent() { return 0; }
+  configure_local_data() { write_ecs_config org group; }
+  save_registration_details() { :; }
+  run cmd_register
+  assert_success
+  run cat "$ECS_CONFIG_DIR/$SETTINGS_FILE_NAME"
+  assert_line "SG_ORGANIZATION=org"
+  assert_line "SG_RUNNER_GROUP=group"
+  assert_line "SG_BASE_API=https://api.example.com/api/v1"
+  refute_output --partial "secret-node-token"
+}
+
+@test "cmd_register reuses a registration with the same settings" {
+  setup_recorded_runner
+  SG_BASE_API=https://api.example.com/api/v1/ run cmd_register
+  assert_success
+  assert_output --partial "Already registered"
+}
+
+@test "cmd_register refuses a registration of another org, runner group or API URL" {
+  setup_recorded_runner
+  SG_ORGANIZATION=org2 run cmd_register
+  assert_failure
+  assert_output --partial "organization: registered 'org', now 'org2'"
+  refute_output --partial "runner group: registered"
+
+  SG_RUNNER_GROUP=group2 run cmd_register
+  assert_failure
+  assert_output --partial "runner group: registered 'group', now 'group2'"
+
+  SG_BASE_API=https://other.example.com/api/v1 run cmd_register
+  assert_failure
+  assert_output --partial "API URL: registered 'https://api.example.com/api/v1', now 'https://other.example.com/api/v1'"
+  assert_output --partial "helm uninstall"
+  refute_output --partial "deregister called"
+  # Refused before anything is asked of the other runner group.
+  assert [ -z "$(mock_calls curl)" ]
+}
+
+@test "cmd_register records org and group of an older registration that match" {
+  setup_registered_runner
+  fake_runner_group 200 2048 3840 0
+  write_ecs_config org group
+  run cmd_register
+  assert_success
+  run cat "$ECS_CONFIG_DIR/$SETTINGS_FILE_NAME"
+  assert_line "SG_ORGANIZATION=org"
+  assert_line "SG_RUNNER_GROUP=group"
+  # ecs.config doesn't hold the URL, so it can't be vouched for.
+  refute_output --partial "SG_BASE_API"
+
+  SG_BASE_API=https://other.example.com/api/v1 run cmd_register
+  assert_success
+  SG_RUNNER_GROUP=group2 run cmd_register
+  assert_failure
+}
+
+@test "cmd_register keeps reusing an older registration that doesn't match" {
+  setup_registered_runner
+  fake_runner_group 200 2048 3840 0
+  write_ecs_config org old-group
+  run cmd_register
+  assert_success
+  assert_output --partial "Already registered"
+  assert [ ! -e "$ECS_CONFIG_DIR/$SETTINGS_FILE_NAME" ]
+}
+
+@test "deregister_runner wipes the recorded settings with the registration" {
+  export SG_NODE_TOKEN=token SG_ORGANIZATION=org SG_RUNNER_GROUP=group
+  write_ecs_config org group
+  record_registration_settings
+  api_call() { return 0; }
+  # SSM_DIR is fixed and may not exist here.
+  run deregister_runner
+  assert_output --partial "Deregistered runner"
+  assert [ -z "$(ls -A "$ECS_CONFIG_DIR")" ]
+}
+
+@test "cmd_reap refuses to deregister from another runner group and keeps the state" {
+  export SG_NODE_TOKEN=token SG_ORGANIZATION=org SG_RUNNER_GROUP=group
+  write_ecs_config org group
+  record_registration_settings
+  api_call() { echo "api called"; }
+  update_runner_group() { :; }
+  SG_RUNNER_GROUP=group2 run cmd_reap
+  assert_failure
+  assert_output --partial "runner group: registered 'group', now 'group2'"
+  refute_output --partial "api called"
+  assert [ -s "$ECS_CONFIG_DIR/ecs.config" ]
+}
+
+#}}}: registration settings
+
 #{{{ load_ecs_config / configured_runner_id
 
 @test "load_ecs_config exports values with spaces, quotes and = intact" {

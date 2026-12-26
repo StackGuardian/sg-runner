@@ -297,9 +297,20 @@ older than `SG_PRUNE_UNTIL`.
   those and, with `blockMetadataIPv6`, the AWS IPv6 metadata endpoint. Other
   clouds' IPv6 metadata addresses aren't covered.
 - **Rotating the node token.** The scaler and the runners read the
-  StackGuardian settings and the node token once, at start. A change through
-  Helm (`sg.*`, or the token with `credentials.create`) rolls them. A token
+  StackGuardian settings and the node token once, at start. A token changed
+  through Helm (`credentials.create`) rolls them. A token
   rotated in an `existingSecret` doesn't: restart both
   (`kubectl rollout restart deploy/<statefulset>-scaler sts/<statefulset>`,
   with the StatefulSet name from [Install](#install)); each runner drains on
   its way down.
+- **Changing the organization, runner group or API URL.** A registered runner
+  belongs to the ones it registered with, so don't change `sg.*` on an
+  existing install. Run `helm uninstall` with the old values, which
+  deregisters the runners and deletes their PVCs, then install with the new
+  ones. If the values change anyway, the runner pods restart and the
+  `register` init container refuses to reuse the registration, naming what
+  changed; reap Jobs refuse too, and keep the PVCs. To recover, set the old
+  values (and their node token) again with `helm upgrade`, then uninstall as
+  above. Runners registered by an older chart version are checked for the
+  organization and runner group only, from their first start with those values
+  unchanged.

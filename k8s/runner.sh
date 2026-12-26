@@ -43,6 +43,9 @@ readonly DRAINED_MARKER="/var/run/sg-runner-drained"
 # On the state PVC: this pod drained the runner when it parked, so the next
 # start may set it ACTIVE again. Absent when someone else drained it on purpose.
 readonly SELF_DRAIN_MARKER="$ECS_CONFIG_DIR/.parked"
+# On the state PVC: the org, runner group and API URL the runner registered
+# with (KEY=VALUE, never the token). Wiped with the registration.
+readonly REGISTRATION_SETTINGS_FILE="$ECS_CONFIG_DIR/.registered-with"
 readonly AGENT_API="http://localhost:51678/v1"
 
 # Memory kept back for dockerd/containerd themselves, out of the dockerd
@@ -140,8 +143,69 @@ resized_while_idle() { #{{{
 }
 #}}}: resized_while_idle
 
+record_registration_settings() { #{{{
+  # Usage: record_registration_settings [key...]
+  # The settings as given, not main.sh's globals: those are replaced with the
+  # IDs SG answers. Best effort: without the file, a changed setting just goes
+  # unnoticed.
+  local key keys=("$@")
+  ((${#keys[@]})) || keys=(SG_ORGANIZATION SG_RUNNER_GROUP SG_BASE_API)
+  if ! {
+    mkdir -p "$ECS_CONFIG_DIR" &&
+      for key in "${keys[@]}"; do
+        printf '%s=%s\n' "$key" "${!key}"
+      done >"$REGISTRATION_SETTINGS_FILE.tmp" &&
+      mv "$REGISTRATION_SETTINGS_FILE.tmp" "$REGISTRATION_SETTINGS_FILE"
+  }; then
+    info "Could not record the registration settings in" "$REGISTRATION_SETTINGS_FILE"
+  fi
+}
+#}}}: record_registration_settings
+
+record_older_registration() { #{{{
+  # A registration from before the settings were recorded. The current ones may
+  # already differ from those it was made with, so only record what ecs.config
+  # confirms: org and runner group, if both match. It doesn't hold the API URL.
+  local attributes
+  attributes="$(grep ECS_INSTANCE_ATTRIBUTES "$ECS_CONFIG_DIR/ecs.config" | cut -d "=" -f2-)"
+  if jq -e --arg org "${SG_ORGANIZATION:-}" --arg group "${SG_RUNNER_GROUP:-}" \
+    '.sg_organization == $org and .sg_runner_group_id == $group' <<<"$attributes" >/dev/null 2>&1; then
+    record_registration_settings SG_ORGANIZATION SG_RUNNER_GROUP
+  fi
+}
+#}}}: record_older_registration
+
+check_registration_settings() { #{{{
+  # Dies when the org, runner group or API URL differ from the recorded ones:
+  # the registration belongs to those, not to the current settings. A setting
+  # that isn't recorded isn't checked.
+  [[ -s "$REGISTRATION_SETTINGS_FILE" ]] || return 0
+  local key value now what changed=""
+  while IFS='=' read -r key value || [[ -n "$key" ]]; do
+    case "$key" in
+    SG_ORGANIZATION) what="organization" ;;
+    SG_RUNNER_GROUP) what="runner group" ;;
+    SG_BASE_API) what="API URL" ;;
+    *) continue ;;
+    esac
+    now="${!key:-}"
+    [[ "${now%/}" == "${value%/}" ]] && continue
+    changed+="${changed:+; }$what: registered '$value', now '$now'"
+  done <"$REGISTRATION_SETTINGS_FILE"
+  [[ -z "$changed" ]] && return 0
+  die "This runner is registered with other settings:" "$changed." \
+    "Set the old values (and their node token) again with helm upgrade, then either keep them or run helm uninstall," \
+    "which deregisters the runners and deletes their PVCs, and install with the new values." \
+    "Only if the runner is already gone from StackGuardian: delete this runner's state PVC instead."
+}
+#}}}: check_registration_settings
+
 cmd_register() { #{{{
   if is_registered; then
+    # Before anything is asked of SG: the current settings may name another
+    # runner group.
+    check_registration_settings
+    [[ -e "$REGISTRATION_SETTINGS_FILE" ]] || record_older_registration
     if ! resized_while_idle; then
       info "Already registered, reusing state from" "$ECS_CONFIG_DIR/ecs.config"
       return 0
@@ -170,6 +234,7 @@ cmd_register() { #{{{
   fi
   info "SSM managed instance" "$(jq -r '.instanceID' "$SSM_REGISTRATION_FILE")"
 
+  record_registration_settings
   # Written last: its presence marks a complete registration.
   configure_local_data
   save_registration_details
@@ -486,6 +551,9 @@ configured_runner_id() { #{{{
 deregister_runner() { #{{{
   local url
   load_sg_credentials
+  # Asking another runner group to deregister it, then wiping the identity,
+  # could orphan the runner.
+  check_registration_settings
 
   RUNNER_ID="$(configured_runner_id)"
   validate_runner_id "$RUNNER_ID"
