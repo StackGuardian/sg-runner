@@ -4,8 +4,8 @@
 # directory, through EC2 Instance Connect. It makes a new SSH key for every
 # call and never touches your own SSH keys, agent or config.
 #
-# Usage: connect.sh ssh | run | fetch
-#   ssh    open a shell on the host
+# Usage: connect.sh ssh [command...] | run | fetch
+#   ssh    open a shell on the host, or run one command there
 #   run    run test/e2e/runner-check.sh on the host; needs SG_ORG and
 #          SG_RUNNER_GROUP, asks for the node token on the terminal
 #   fetch  copy the newest results to test/e2e/results/
@@ -79,7 +79,7 @@ connect() { #{{{
 
 cmd_ssh() {
   connect
-  "${SSH[@]}" "ubuntu@$PUBLIC_IP"
+  "${SSH[@]}" "ubuntu@$PUBLIC_IP" "$@"
 }
 
 cmd_run() { #{{{
@@ -147,7 +147,10 @@ REMOTE
 #}}}: cmd_fetch
 
 case "${1:-}" in
-ssh) cmd_ssh ;;
+ssh)
+  shift
+  cmd_ssh "$@"
+  ;;
 run) cmd_run ;;
 fetch) cmd_fetch ;;
 -h | --help) usage ;;
