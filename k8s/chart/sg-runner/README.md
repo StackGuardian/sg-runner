@@ -105,7 +105,8 @@ controllers, which call it over a unix socket.
   `--authorization-plugin=sg-steps-guard`, the plugin socket on a shared
   `docker-plugins` volume. The guard refuses step containers in dockerd
   (`POST /containers/create` with a `wfrunId` label), so steps can only run as
-  pods. It fails closed: `dockerd` doesn't start without the socket (it waits
+  pods, and any create whose body it can't read (not JSON, or 1 MiB or more:
+  dockerd doesn't pass those on). It fails closed: `dockerd` doesn't start without the socket (it waits
   up to 60s, then fails), and while the guard isn't answering dockerd refuses
   every API call. So a crash-looping broker blocks the runner.
 - **Workspace** is a PVC per pod (`<pod>-workspace`, a generic ephemeral

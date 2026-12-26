@@ -1,7 +1,8 @@
 // Package guard is sg-steps-guard, a Docker authorization plugin the step
 // broker serves to the runner's dockerd: it refuses to create workflow step
 // containers there, as the runner runs steps as pods (a run controller
-// without step broker support would otherwise run them in dockerd).
+// without step broker support would otherwise run them in dockerd), and
+// container creates it can't read.
 package guard
 
 import (
@@ -26,6 +27,11 @@ const StepLabel = "wfrunId"
 const DenyMessage = "This runner runs workflow steps as Kubernetes pods and needs a run controller with " +
 	"native step support (step broker client); refusing to start the step in dockerd."
 
+// UnreadableMessage is what dockerd tells the caller of a container create
+// the guard can't read.
+const UnreadableMessage = "This runner refuses to create a container from a request it can't inspect: " +
+	"the body must be JSON (Content-Type application/json) and smaller than 1 MiB."
+
 // Request is the part of dockerd's authorization request the guard reads
 // (github.com/docker/docker/pkg/authorization.Request).
 type Request struct {
@@ -48,9 +54,9 @@ type Manifest struct {
 
 var createRE = regexp.MustCompile(`^(/v[0-9.]+)?/containers/create$`)
 
-// Decide answers an authorization request; warning is set when it allowed a
-// container create it couldn't read.
-func Decide(r Request) (resp Response, warning string) {
+// Decide answers an authorization request; reason says why it refused, for the
+// log.
+func Decide(r Request) (resp Response, reason string) {
 	allow := Response{Allow: true}
 	if r.RequestMethod != http.MethodPost {
 		return allow, ""
@@ -59,18 +65,19 @@ func Decide(r Request) (resp Response, warning string) {
 	if err != nil || !createRE.MatchString(u.Path) {
 		return allow, ""
 	}
-	// dockerd sends JSON bodies only (and no larger than its limit).
+	// dockerd leaves the body out when it isn't JSON or is 1 MiB or more. It
+	// could be a step, so refuse it.
 	if len(r.RequestBody) == 0 {
-		return allow, "container create without a body: can't tell whether it's a step"
+		return Response{Allow: false, Msg: UnreadableMessage}, "container create without a body: can't tell whether it's a step"
 	}
 	var body struct {
 		Labels map[string]any
 	}
 	if err := json.Unmarshal(r.RequestBody, &body); err != nil {
-		return allow, "container create with an unreadable body: " + err.Error()
+		return Response{Allow: false, Msg: UnreadableMessage}, "container create with an unreadable body: " + err.Error()
 	}
 	if _, ok := body.Labels[StepLabel]; ok {
-		return Response{Allow: false, Msg: DenyMessage}, ""
+		return Response{Allow: false, Msg: DenyMessage}, "step container in dockerd"
 	}
 	return allow, ""
 }
@@ -89,12 +96,9 @@ func Handler(log *slog.Logger) http.Handler {
 			write(w, Response{Err: "sg-steps-guard: unreadable authorization request: " + err.Error()})
 			return
 		}
-		resp, warning := Decide(req)
-		switch {
-		case warning != "":
-			log.Warn("guard: allowed "+warning, "method", req.RequestMethod, "uri", req.RequestURI)
-		case !resp.Allow:
-			log.Info("guard: refused a step container in dockerd", "uri", req.RequestURI)
+		resp, reason := Decide(req)
+		if !resp.Allow {
+			log.Info("guard: refused a "+reason, "uri", req.RequestURI)
 		}
 		write(w, resp)
 	})

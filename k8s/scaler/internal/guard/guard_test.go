@@ -63,8 +63,8 @@ func TestAuthZReq(t *testing.T) {
 		{"controller create", "POST", "/v1.44/containers/create?name=ecs-run-1", controllerCreate, true},
 		{"no labels", "POST", "/v1.41/containers/create", `{"Image":"alpine","Labels":null}`, true},
 		{"wfrunId elsewhere", "POST", "/v1.41/containers/create", `{"Image":"alpine","Env":["wfrunId=x"],"Labels":{"x":"wfrunId"}}`, true},
-		{"no body", "POST", "/v1.41/containers/create", "", true},
-		{"unreadable body", "POST", "/v1.41/containers/create", "{not json", true},
+		{"no body", "POST", "/v1.41/containers/create", "", false},
+		{"unreadable body", "POST", "/v1.41/containers/create", "{not json", false},
 		{"start", "POST", "/v1.41/containers/abc/start", "", true},
 		{"step-labeled exec", "POST", "/v1.41/containers/abc/exec", stepCreate, true},
 		{"inspect", "GET", "/v1.41/containers/create", "", true},
@@ -74,7 +74,14 @@ func TestAuthZReq(t *testing.T) {
 		{"image pull", "POST", "/v1.41/images/create?fromImage=alpine", "", true},
 	} {
 		resp := authz(t, h, dockerdRequest(c.method, c.uri, c.body))
-		if resp.Allow != c.allow || resp.Err != "" || (!resp.Allow && resp.Msg != DenyMessage) {
+		wantMsg := ""
+		if !c.allow {
+			wantMsg = DenyMessage
+			if c.body != stepCreate {
+				wantMsg = UnreadableMessage
+			}
+		}
+		if resp.Allow != c.allow || resp.Err != "" || resp.Msg != wantMsg {
 			t.Errorf("%s: %+v, want allow=%v", c.name, resp, c.allow)
 		}
 	}
