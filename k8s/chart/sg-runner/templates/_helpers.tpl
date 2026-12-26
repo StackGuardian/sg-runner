@@ -187,7 +187,7 @@ SG_BASE_API). Fails rendering without sg.organization and sg.runnerGroup.
 StackGuardian API URL: sg.apiUrl when set, else the one for sg.region.
 */}}
 {{- define "sg-runner.apiUrl" -}}
-{{- $urls := dict "eu" "https://api.app.stackguardian.io/api/v1" "us" "https://api.us.stackguardian.io/api/v1" "dash" "https://testapi.qa.stackguardian.io/api/v1" }}
+{{- $urls := dict "eu" "https://api.app.stackguardian.io/api/v1" "us" "https://api.us.stackguardian.io/api/v1" }}
 {{- .Values.sg.apiUrl | default (get $urls (.Values.sg.region | default "eu")) }}
 {{- end }}
 

@@ -104,8 +104,6 @@ expect_text credentials-create 'SG_BASE_API: "http://127.0.0.1:9"'
 expect_text defaults 'SG_BASE_API: "https://api.app.stackguardian.io/api/v1"'
 render region-us "${CREDS[@]}" --set sg.region=us
 expect_text region-us 'SG_BASE_API: "https://api.us.stackguardian.io/api/v1"'
-render region-dash "${CREDS[@]}" --set sg.region=dash
-expect_text region-dash 'SG_BASE_API: "https://testapi.qa.stackguardian.io/api/v1"'
 # Runner and scaler read the config and token once at start: a change rolls
 # both. Only a chart-managed token can be hashed.
 expect_count defaults 'checksum/config:' 2

@@ -147,8 +147,7 @@
           "type": "string",
           "enum": [
             "eu",
-            "us",
-            "dash"
+            "us"
           ]
         },
         "apiUrl": {
